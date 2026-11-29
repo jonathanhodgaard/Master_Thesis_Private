@@ -78,7 +78,7 @@ if DISRUPTION["campaign"] != "baseline":
             net=PREPARED,
             windows=WINDOWS,
         output:
-            net=DISRUPTION_DIR + "/{case}/network_disrupted.nc",
+            net=temp(DISRUPTION_DIR + "/{case}/network_disrupted.nc"),
             report=DISRUPTION_DIR + "/{case}/applied_disruption.csv",
         params:
             definition=lambda w: DISRUPTION["cases"][w.case],

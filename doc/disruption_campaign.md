@@ -189,11 +189,15 @@ CSV and network metadata; no per-case copies are written.
 
 Each solved run retains `network_solved.nc`, `dispatch_summary.csv`,
 `window_summary.csv`, `resource_usage.csv`, `run_info.json`, `status.json`, and
-logs. Disruptions also retain `network_disrupted.nc` and `applied_disruption.csv`.
+logs. Disruptions also retain `applied_disruption.csv`. The intermediate
+`network_disrupted.nc` is temporary: Snakemake removes it after the consuming
+solve succeeds, retains it if that solve fails, and can reconstruct it when a
+rerun needs it. Request solved outputs as targets; explicitly targeting the
+intermediate keeps it. Existing results are not cleaned up retroactively.
 Hourly fuel/H2 reports can be regenerated using the existing report helpers and
 the solved network; empty backup and upstream-supply reports are removed.
 
-Detailed plots are opt-in and use the actual selected event, including one-hour
+Detailed plots are opt-in, saved as PNG only, and use the actual selected event, including one-hour
 events, with exclusive end bounds:
 
 ```bash
