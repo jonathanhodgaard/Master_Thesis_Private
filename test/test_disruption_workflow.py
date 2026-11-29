@@ -99,9 +99,13 @@ def test_prepare_baseline_timing_fuel_solve_and_plots(tmp_path, monkeypatch):
     assert heating.iloc[0].start==baseline.snapshots[5]
     assert electric.iloc[0].start==baseline.snapshots[4]
     definition={'duration_hours':1,'fuel_link_disruptions':[{'fuel':'gas','reduction':1.,'locations':['DK0 0AC']}]}
+    # An older baseline lacks the upstream preparation selector. Its scenario
+    # copy must remain usable without rewriting the shared baseline metadata.
+    prepared.meta['disruption_preparation']['policy']['model_context']['electricity'].pop('prepared_powerplants', None)
+    prepared.export_to_netcdf(tmp_path/'prepared.nc')
     apply=Fields(input=Fields(net=str(tmp_path/'prepared.nc'),windows=str(tmp_path/'events.csv')),
                  output=Fields(net=str(tmp_path/'disrupted.nc'),report=str(tmp_path/'applied.csv')),
-                 params=Fields(definition=definition,campaign='fuel',variant='2025',weather_year='2013-2014'),
+                 params=Fields(definition=definition,policy=policy,campaign='fuel',variant='2025',weather_year='2013-2014'),
                  wildcards=Fields(case='gas_100pct_1h'))
     timing_text=(tmp_path/'events.csv').read_text()
     (tmp_path/'events.csv').write_text(timing_text.replace(TIMING_METRICS['fuel'],'combined_electricity_heat_minus_wind_solar_v1'))
@@ -113,6 +117,8 @@ def test_prepare_baseline_timing_fuel_solve_and_plots(tmp_path, monkeypatch):
     report=pd.read_csv(tmp_path/'applied.csv')
     assert set(report.asset)=={'CCGT','boiler'}
     disrupted=solve_case('gas_100pct_1h',tmp_path/'disrupted.nc')
+    assert 'source_preparation_policy' in disrupted.meta['disruption_preparation']
+    assert 'prepared_powerplants' not in pypsa.Network(tmp_path/'prepared.nc').meta['disruption_preparation']['policy']['model_context']['electricity']
     selected=heating.iloc[0]
     base_metrics=metrics(baseline,'DK0 0AC',selected.start,selected.end)
     result=metrics(disrupted,'DK0 0AC',selected.start,selected.end)
@@ -135,7 +141,7 @@ def test_prepare_baseline_timing_fuel_solve_and_plots(tmp_path, monkeypatch):
     ic=Fields(input=apply.input,
               output=Fields(net=str(tmp_path/'interconnector.nc'),report=str(tmp_path/'interconnector.csv')),
               params=Fields(definition={'duration_hours':1,'interconnector_outages':[{'links':['cable']}]},
-                            campaign='interconnector',variant='2025',weather_year='2013-2014'),
+                            policy=policy,campaign='interconnector',variant='2025',weather_year='2013-2014'),
               wildcards=Fields(case='se_1h'))
     runpy.run_path(str(root/'scripts/apply_disruption.py'),run_name='__main__',init_globals={'snakemake':ic})
     ic_net=pypsa.Network(tmp_path/'interconnector.nc')

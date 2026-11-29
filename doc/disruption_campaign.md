@@ -180,6 +180,13 @@ incomplete or stale baselines, changed shared policies and stale timing tables. 
 policy requires rerunning baselines before disruption jobs. Do not combine
 simultaneous baseline rebuilds with running disruptions.
 
+The upstream `electricity.prepared_powerplants` CSV selector is excluded from
+fixed-network policy comparisons. For baselines made before the preparation
+migration, only the scenario copy's policy metadata is adapted to the current
+selector; its original policy is retained as `source_preparation_policy`.
+Shared baseline files are never rewritten. Other settings and all existing
+source-file freshness checks remain enforced.
+
 ## Outputs and plotting
 
 Shared per variant/weather: `network_prepared.nc`, baseline results,

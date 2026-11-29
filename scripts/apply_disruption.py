@@ -7,6 +7,7 @@ import pandas as pd
 from scripts.interconnector_disruption import apply_interconnector_outages
 from scripts.analyse_disruption_windows import select_campaign_windows
 from scripts.fuel_link_disruption import apply_fuel_link_disruptions
+from scripts.disruption_policy_compatibility import scenario_preparation_metadata
 
 
 def apply_scenario(n, definition, windows, case, campaign):
@@ -49,6 +50,8 @@ if __name__ == "__main__":
     import pypsa
 
     n = pypsa.Network(snakemake.input.net)
+    n.meta["disruption_preparation"] = scenario_preparation_metadata(
+        n.meta.get("disruption_preparation", {}), snakemake.params.policy)
     windows = pd.read_csv(snakemake.input.windows, dtype={"variant": str, "weather_year": str})
     if not (windows.variant.eq(snakemake.params.variant).all()
             and windows.weather_year.eq(snakemake.params.weather_year).all()):

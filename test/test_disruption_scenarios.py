@@ -98,6 +98,11 @@ def test_stale_baseline_and_changed_policy_are_rejected(tmp_path):
         writer.writerows({'variant':'2025','weather_year':'2013-2014','duration_hours':h,
                           'timing_metric': TIMING_METRICS['fuel'], 'campaign':'fuel'} for h in settings['durations_hours'])
     check_inputs([task])
+    # The preparation migration changes a CSV selector, not fixed dispatch.
+    saved = json.loads((result / 'run_info.json').read_text())
+    saved['common_policy']['model_context']['electricity'].pop('prepared_powerplants', None)
+    (result / 'run_info.json').write_text(json.dumps(saved))
+    check_inputs([task])
     current_timing = timing.read_text()
     timing.write_text(current_timing.replace(TIMING_METRICS['fuel'], 'combined_electricity_heat_minus_wind_solar_v1'))
     with pytest.raises(ValueError, match='timing metric'):
@@ -110,6 +115,28 @@ def test_stale_baseline_and_changed_policy_are_rejected(tmp_path):
     reference.write_text('changed input')
     with pytest.raises(ValueError, match='inputs/code changed'):
         check_inputs([task])
+
+
+def test_preparation_compatibility_keeps_provenance_and_rejects_model_changes():
+    from copy import deepcopy
+    from scripts.disruption_policy_compatibility import scenario_preparation_metadata
+
+    old = {'model_context': {'electricity': {'other_setting': 1}}, 'load_shedding': {'elec_cost': 23300}}
+    current = deepcopy(old)
+    current['model_context']['electricity']['prepared_powerplants'] = 'data/existing_infrastructure/powerplants.csv'
+    preparation = {'policy': old, 'capacities_fixed': True}
+    before = deepcopy(preparation)
+    adapted = scenario_preparation_metadata(preparation, current)
+    assert preparation == before
+    assert adapted['source_preparation_policy'] == old
+    assert adapted['policy'] == current
+    assert adapted['capacities_fixed']
+    for changed in [
+        {**current, 'load_shedding': {'elec_cost': 1}},
+        {**current, 'model_context': {'electricity': {'other_setting': 2}}},
+    ]:
+        with pytest.raises(ValueError, match='dispatch settings'):
+            scenario_preparation_metadata(preparation, changed)
 
 
 @pytest.mark.parametrize('campaign',['interconnector','fuel'])

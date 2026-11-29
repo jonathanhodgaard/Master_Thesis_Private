@@ -12,6 +12,7 @@ import sys
 import yaml
 
 from scripts.disruption_scenarios import select_disruption, common_policy
+from scripts.disruption_policy_compatibility import dispatch_policy
 from scripts.analyse_disruption_windows import TIMING_METRICS, select_campaign_windows
 
 YEARS = ["2013-2014", "1965-1966", "1968-1969", "1988-1989", "2019-2020"]
@@ -87,7 +88,7 @@ def check_inputs(tasks):
         status = json.loads((directory / "status.json").read_text())
         effective = load_config(task.get("configfiles") or configfiles(task["variant"], s["campaign"]))
         solving = effective["solving"]
-        if status.get("phase") != "complete" or info.get("common_policy") != common_policy(s, solving, effective):
+        if status.get("phase") != "complete" or dispatch_policy(info.get("common_policy")) != dispatch_policy(common_policy(s, solving, effective)):
             raise ValueError(f"Baseline incomplete or common settings changed: {directory}. Rerun baselines first.")
         sources = [Path(value) for value in (s["base_network"], s.get("household_shares"), s.get("weather_network")) if value]
         sources += [Path(__file__).parent / name for name in (
