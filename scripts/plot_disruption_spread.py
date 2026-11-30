@@ -50,6 +50,16 @@ PANELS = [  # column, y-axis label
     ("ens_GWh", "energy not served\n(GWh)"),
     ("shedding_hours", "hours with\nload shedding"),
 ]
+# right-hand % axis per panel: column -> (reference key, label). Same scale as the left
+# axis, only relabelled: % = value / one fixed denominator per figure, taken from the
+# reference run (reference weather year, no-outage case); demand as in missing_demand
+# (incl. power-to-heat, EVs, electrolysis), full simulated year.
+HOURS_PER_YEAR = 8760
+PCT_AXES = {
+    "peak_shedding_MW": ("peak_demand_MW", "% of peak demand\n(reference run)"),
+    "ens_GWh": ("demand_GWh", "% of annual demand\n(reference run)"),
+    "shedding_hours": ("hours", "% of the 8,760 hours\nin the year"),
+}
 # x positions get a gap between the groups base | single | pair | all
 GROUP_GAP = 0.6
 BAND_HALF = 0.3  # half width of the grey min-max band (x units)
@@ -135,7 +145,10 @@ def metrics(path, region, noise, window, outages=None):
     md = missing_demand(bal)
     shed = md.shed_MW
     agg = {"peak_shedding_MW": float(shed.max()), "ens_GWh": float(shed.sum() / 1e3),
-           "shedding_hours": int((shed > 0).sum())}
+           "shedding_hours": int((shed > 0).sum()),
+           # demand of the cell (full year): denominators of the % axes
+           "demand_TWh": float(md.demand_MW.sum() / 1e6),
+           "peak_demand_MW": float(md.demand_MW.max())}
     shares, ics = supply_shares(bal, window)
     colors = build_colors(n)
     mix = pd.DataFrame({"group": shares.index, "share_pct": shares.to_numpy(),
@@ -143,6 +156,14 @@ def metrics(path, region, noise, window, outages=None):
                         "kind": ["import" if g in ics else "local" for g in shares.index],
                         "method": MIX_METHOD})
     energy = window_energy(bal, window, colors)
+    # heat: net injection per heat group over the window (+ production, - use), all of
+    # the region's heat buses (district heating and households), kind="heat"
+    hbal = region_balance(n, region, "heat", noise).loc[window[0]:window[1]]
+    hbal = hbal[hbal.index < pd.Timestamp(window[1])]
+    hcolors = build_colors(n)
+    heat = pd.DataFrame({"kind": "heat", "group": hbal.columns, "GWh": hbal.sum().to_numpy() / 1e3,
+                         "color": [hcolors.get(g, "") for g in hbal.columns]})
+    energy = pd.concat([energy, heat], ignore_index=True)
     cut = pd.DataFrame({"kind": "cut", "group": cut_groups(n, region, outages), "GWh": 0.0,
                         "color": ""})
     return (agg, md.loc[shed > 0, ["shed_MW", "demand_MW"]], mix,
@@ -185,12 +206,15 @@ def collect(out_dir, years, cases, region, noise, cache_csv, hourly_csv, mix_csv
             cached_e = energy_cache[(energy_cache.weather_year == year)
                                     & (energy_cache.case == case)]
             if ((year, case) in cache.index and cache.at[(year, case), "network_mtime"] == mtime
+                    and "peak_demand_MW" in cache
+                    and pd.notna(cache.at[(year, case), "peak_demand_MW"])
                     and len(cached_h) == cache.at[(year, case), "shedding_hours"]
                     and "demand_MW" in hourly_cache and cached_h.demand_MW.notna().all()
                     and len(cached_m) and (cached_m.network_mtime == mtime).all()
                     and "method" in cached_m and (cached_m["method"] == MIX_METHOD).all()
                     and len(cached_e) and (cached_e.network_mtime == mtime).all()
-                    and ((cached_e.kind == "cut").any() or not outages.get(case))):
+                    and ((cached_e.kind == "cut").any() or not outages.get(case))
+                    and (cached_e.kind == "heat").any()):
                 row, h, m, e = cache.loc[(year, case)].to_dict(), cached_h, cached_m, cached_e
             else:
                 print(f"loading {path}")
@@ -206,7 +230,8 @@ def collect(out_dir, years, cases, region, noise, cache_csv, hourly_csv, mix_csv
             hourly.append(h)
             mixes.append(m[MIX_COLS])
             energies.append(e[ENERGY_COLS])
-    cols = ["weather_year", "case"] + [c for c, _ in PANELS] + ["network_mtime"]
+    cols = (["weather_year", "case"] + [c for c, _ in PANELS]
+            + ["demand_TWh", "peak_demand_MW", "network_mtime"])
     hourly = pd.concat(hourly, ignore_index=True) if hourly else pd.DataFrame(columns=HOURLY_COLS)
     mix = pd.concat(mixes, ignore_index=True) if mixes else pd.DataFrame(columns=MIX_COLS)
     energy = (pd.concat(energies, ignore_index=True) if energies
@@ -231,7 +256,36 @@ def x_positions(cases):
     return pos
 
 
-def plot(table, years, cases, labels):
+def pct_reference(table, reference_year, reference_case):
+    # denominators of the % axes from the reference run; None if it is not solved
+    row = table[(table.weather_year == reference_year) & (table.case == reference_case)]
+    if row.empty or "peak_demand_MW" not in row:
+        print(f"reference run {reference_year}/{reference_case} not solved: no % axes")
+        return None
+    r = row.iloc[0]
+    ref = {"peak_demand_MW": float(r.peak_demand_MW), "demand_GWh": float(r.demand_TWh) * 1e3,
+           "hours": float(HOURS_PER_YEAR)}
+    print(f"% axes: peak demand {ref['peak_demand_MW']:,.0f} MW, annual demand "
+          f"{ref['demand_GWh'] / 1e3:,.2f} TWh ({reference_year}/{reference_case}), "
+          f"{HOURS_PER_YEAR} h")
+    return ref
+
+
+def add_pct_axis(ax, col, ref):
+    # right-hand axis: same scale, relabelled as % of the reference denominator
+    if not ref or col not in PCT_AXES:
+        return
+    key, label = PCT_AXES[col]
+    d = ref[key]
+    if not d > 0:
+        return
+    sec = ax.secondary_yaxis("right", functions=(lambda v: v / d * 100, lambda p: p * d / 100))
+    sec.set_ylabel(label, fontsize=9, color="#4d4d4d")
+    sec.yaxis.set_major_formatter(plt.FuncFormatter(lambda p, _: f"{p:.3g}"))
+    sec.tick_params(labelsize=8.5, colors="#4d4d4d")
+
+
+def plot(table, years, cases, labels, pct_ref=None):
     pos = x_positions(cases)
     colors = {y: YEAR_COLORS[i % len(YEAR_COLORS)] for i, y in enumerate(years)}
     # dots side by side in chronological order (inside the band), reference marked by size
@@ -264,6 +318,7 @@ def plot(table, years, cases, labels):
         ax.set_axisbelow(True)
         for sp in ("top", "right"):
             ax.spines[sp].set_visible(False)
+        add_pct_axis(ax, col, pct_ref)
         # separators between the groups
         xs = sorted(pos.values())
         for a, b in zip(xs, xs[1:]):
@@ -545,16 +600,23 @@ SHED = "Load shedding"
 
 
 def compensation(energy, year, case, base_case):
-    """What covers the import a case loses, vs the same-year base case, over the window.
+    """What covers the net import a case loses, vs the same-year base case, over the
+    window (GWh, case minus base).
 
-    Energy balance of the region (all in GWh, case minus base):
-        lost import = more net import on the other links + more local production
-                      + less own use + load shedding + storage (net discharge)
     lost import = drop of the net import (+ in, - out, over the window) on the links the
-    case cuts (kind="cut" rows). A cut link that exported in the base case adds a
-    negative amount (losing an export path frees power). Net flows, so transit through
-    the region does not count as import. Returns (lost GWh, Series component -> GWh,
-    dict component -> (color, hatched)), or None if the base case is not solved.
+    case cuts (kind="cut" rows); <= 0 if DK2 exported on them (a lost export). Net flows:
+    transit through the region does not count as import. The balance gives
+        lost import = sum of the contributions
+    contribution (+ = covers the lost import, - = makes it larger):
+      Import: <link>   change of the net import on a link still in service
+      <group>          change of local production minus change of local use of the group
+                       (a group that is both, e.g. Hydrogen, is netted)
+      Storage          change of the net discharge (storage and V2G)
+      Load shedding    change of load shedding
+    direction: what really happened to the technology, "up" or "down" (a use group that
+    is turned down covers the lost import, so it has contribution + and direction down).
+    Returns dict(lost, comp=Series GWh, direction={name: "up"/"down"},
+    style={name: (color, use group)}), or None if the base case is not solved.
     """
     def cell(c):
         e = energy[(energy.weather_year == year) & (energy.case == c)]
@@ -565,87 +627,236 @@ def compensation(energy, year, case, base_case):
         return None
     (c, colors), (b, _) = cell(case), cell(base_case)
     d = c.sub(b, fill_value=0.0)
-    link = d.xs("link") if "link" in d.index.get_level_values(0) else pd.Series(dtype=float)
-    cut = (list(c.xs("cut").index) if "cut" in c.index.get_level_values(0) else [])
+    kinds = set(d.index.get_level_values(0))
+    link = d.xs("link") if "link" in kinds else pd.Series(dtype=float)
+    cut = list(c.xs("cut").index) if "cut" in c.index.get_level_values(0) else []
     lost = float(-link.reindex(cut).fillna(0.0).sum())
-    out, style = {}, {}
+    supply = d.xs("supply") if "supply" in kinds else pd.Series(dtype=float)
+    use = d.xs("use") if "use" in kinds else pd.Series(dtype=float)
 
     def color(g, default="#9e9e9e"):
         v = colors.get(g)
         return v if isinstance(v, str) and v else default
 
+    comp, direction, style = {}, {}, {}
     for g, v in link.drop(cut, errors="ignore").items():  # links still in service
-        out[f"More net import: {g}"] = v
-        style[f"More net import: {g}"] = (color(g), False)
-    if "supply" in d.index.get_level_values(0):
-        for g, v in d.xs("supply").items():
-            name = SHED if g == SHED else f"More {g}"
-            out[name] = v
-            style[name] = ("#dd2e23", True) if g == SHED else (color(g), False)
-    if "storage" in d.index.get_level_values(0):
-        out["Storage (net discharge)"] = float(d.xs("storage").sum())
-        style["Storage (net discharge)"] = ("#7f7f7f", False)
-    if "use" in d.index.get_level_values(0):
-        for g, v in d.xs("use").items():
-            out[f"Less {g}"] = -v
-            style[f"Less {g}"] = (color(g, "#a6a6a6"), True)
-    comp = pd.Series(out, dtype=float)
+        comp[f"Import: {g}"] = v
+        direction[f"Import: {g}"] = "up" if v >= 0 else "down"
+        style[f"Import: {g}"] = (color(g), False)
+    for g in supply.index.union(use.index):
+        ds, du = float(supply.get(g, 0.0)), float(use.get(g, 0.0))
+        comp[g] = ds - du
+        use_group = g in USE_ORDER and g not in SUPPLY_ORDER
+        # direction of the group's main flow: its use for a use group, else the larger
+        # of the production and use change
+        main = du if use_group or abs(du) > abs(ds) else ds
+        direction[g] = "up" if main >= 0 else "down"
+        style[g] = ("#dd2e23", False) if g == SHED else (color(g, "#a6a6a6"), use_group)
+    if "storage" in kinds:
+        v = float(d.xs("storage").sum())
+        comp["Storage"] = v
+        direction["Storage"] = "up" if v >= 0 else "down"
+        style["Storage"] = ("#7f7f7f", False)
+    comp = pd.Series(comp, dtype=float)
     residual = lost - comp.sum()
-    if abs(residual) > max(0.005 * lost, 0.5):
+    if abs(residual) > max(0.005 * abs(lost), 0.5):
         comp["Balance residual"] = residual
+        direction["Balance residual"] = ""
         style["Balance residual"] = ("#ffffff", False)
-    return lost, comp, style
+    return {"lost": lost, "comp": comp, "direction": direction, "style": style}
 
 
 def comp_order(names):
-    # bottom-up: other links, more production (supply order), storage, less use, shedding
+    # from 0 outwards: other links, production groups (supply order), storage,
+    # use groups (use order), other, load shedding last
     def rank(name):
-        if name.startswith("More net import"):
-            return (0, name)
-        if name.startswith("More "):
-            g = name[5:]
-            return (1, SUPPLY_ORDER.index(g) if g in SUPPLY_ORDER else 99, name)
-        if name.startswith("Storage"):
-            return (2, name)
-        if name.startswith("Less "):
-            g = name[5:]
-            return (3, USE_ORDER.index(g) if g in USE_ORDER else 99, name)
+        if name.startswith("Import: "):
+            return (0, 0, name)
         if name == SHED:
-            return (5, name)
-        return (4, name)
+            return (6, 0, name)
+        if name in SUPPLY_ORDER:
+            return (1, SUPPLY_ORDER.index(name), name)
+        if name == "Storage":
+            return (2, 0, name)
+        if name in USE_ORDER:
+            return (3, USE_ORDER.index(name), name)
+        if name.startswith("Other"):
+            return (5, 0, name)
+        return (4, 0, name)
     return sorted(names, key=rank)
 
 
+COMP_MIN_GWH = 100.0   # columns only for cases that lose at least this net import
+OTHER = "Other (each < 1 %)"
+ARROW = {"up": "↑", "down": "↓", "": ""}
+
+
 def comp_plot(results, cases, labels, solved, min_share=1.0, min_inside=4.0):
-    """One bar per outage case: 100 % = the net import the case loses vs the same-year base,
-    split into what covers it. Small components (< min_share % in every case) are merged;
-    load shedding is always kept (and labelled above the bar), however small."""
-    shares = {c: r[1] / r[0] * 100 for c, r in results.items() if r and r[0] >= 1.0}
+    """One column per outage case that loses at least COMP_MIN_GWH of net import:
+    100 % = that lost import, split into what covers it (above 0) and what makes it
+    larger (below 0). The arrow in a block is what really happened to the technology
+    (turned up / down): e.g. Power-to-heat with a down arrow above 0 = electric heating
+    turned down, which frees electricity. Contributions below min_share % in every column
+    are merged; load shedding is always kept. Cases with a small or no lost import
+    (DK2 exported on the cut cables) get a note instead of a column."""
+    res = {c: r for c, r in results.items() if r and r["lost"] >= COMP_MIN_GWH}
+    shares = {c: r["comp"] / r["lost"] * 100 for c, r in res.items()}
     keep = {n for s in shares.values() for n, v in s.items()
             if abs(v) >= min_share or (n == SHED and v > 0)}
-    style = {n: st for r in results.values() if r for n, st in r[2].items()}
-    style["Other (each < 1 %)"] = ("#e0e0e0", False)
+    style = {n: st for r in res.values() for n, st in r["style"].items()}
+    style[OTHER] = ("#e0e0e0", False)
     merged = {}
     for c, s in shares.items():
         small = s[~s.index.isin(keep)]
         merged[c] = pd.concat([s[s.index.isin(keep)],
-                               pd.Series({"Other (each < 1 %)": small.sum()})
-                               if len(small) and abs(small.sum()) >= 0.05 else pd.Series(dtype=float)])
+                               pd.Series({OTHER: small.sum()})
+                               if len(small) and abs(small.sum()) >= 0.05
+                               else pd.Series(dtype=float)])
     order = comp_order({n for s in merged.values() for n in s.index})
 
     pos = x_positions(cases)
     fig, ax = plt.subplots(figsize=(12.5, 6.2), constrained_layout=True)
+    tops, bottoms, notes = [100.0], [0.0], []
     for case in cases:
         x = pos[case]
-        if case not in solved:
-            ax.text(x, 50, "not solved", ha="center", va="center", rotation=90, fontsize=9,
-                    color="#8a8a8a")
+        r = results.get(case)
+        if case not in solved or not r:
+            notes.append((x, "not solved"))
             continue
         if case not in merged:
-            ax.text(x, 50, "no import lost", ha="center", va="center", rotation=90, fontsize=9,
-                    color="#8a8a8a")
+            lost = r["lost"]
+            notes.append((x, f"small loss\n({lost:,.0f} GWh)" if lost > 0 else
+                          f"no import lost\n(lost export {-lost:,.0f} GWh)"))
+            continue
+        s, direction = merged[case], r["direction"]
+        up, down = 0.0, 0.0
+        for g in order:
+            v = float(s.get(g, 0.0))
+            if v == 0:
+                continue
+            col, use_group = style[g]
+            bottom = up if v > 0 else down + v
+            ax.bar(x, abs(v), bottom=bottom, width=0.7, color=col, lw=0.8,
+                   edgecolor="#7f0000" if g == SHED else "white",
+                   hatch="////" if g == SHED else ("xx" if use_group else None), label=g)
+            if abs(v) >= min_inside:
+                ax.text(x, bottom + abs(v) / 2, f"{ARROW[direction.get(g, '')]} {v:.0f} %",
+                        ha="center", va="center", fontsize=8,
+                        color=_text_color(col if col.startswith("#") else "#9e9e9e"))
+            if v > 0:
+                up += v
+            else:
+                down += v
+        shed = float(r["comp"].get(SHED, 0.0))
+        note = f"lost import\n{r['lost']:,.0f} GWh"
+        if shed > 0:
+            note += f"\nshed {shed:,.1f} GWh"
+        ax.text(x, max(up, 100) + 2, note, ha="center", va="bottom", fontsize=7.5)
+        tops.append(max(up, 100))
+        bottoms.append(down)
+
+    ax.set_ylim(min(min(bottoms) * 1.15, -2), max(tops) + 25)
+    for x, text in notes:
+        ax.text(x, 50, text, ha="center", va="center", rotation=90, fontsize=8.5,
+                color="#8a8a8a")
+    xs = sorted(pos.values())
+    for a, b in zip(xs, xs[1:]):
+        if b - a > 1:
+            ax.axvline((a + b) / 2, color="#9e9e9e", lw=0.8, ls=":")
+    ax.axhline(0, color="#1a1a1a", lw=0.8)
+    ax.set_xticks([pos[c] for c in cases], case_ticks(cases, labels), fontsize=8.5)
+    ax.set_xlim(min(xs) - 0.6, max(xs) + 0.6)
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0f} %"))
+    ax.set_ylabel("share of the lost net import\n"
+                  "(vs same-year no-outage case, 1 Dec – 1 Mar)")
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    handles = {lab: h for h, lab in zip(*ax.get_legend_handles_labels())}
+    shown = [g for g in reversed(order) if g in handles]
+    ax.legend([handles[g] for g in shown], shown, loc="upper left", bbox_to_anchor=(1.01, 1.0),
+              frameon=False, fontsize=8.5, title_fontsize=8,
+              title="above 0: covers the lost import\n"
+                    "below 0: makes it larger\n"
+                    "↑ / ↓ = technology turned up / down\n"
+                    "cross-hatched = DK2's own use\n"
+                    f"columns only if ≥ {COMP_MIN_GWH:.0f} GWh net import lost")
+    return fig
+
+
+HEAT_ELECTRIC = ("Heat pumps", "Resistive heaters")   # electricity -> heat (power-to-heat)
+HEAT_DEMAND = "Heat demand"
+
+
+def heat_shift(energy, year, case, base_case):
+    """Change of the region's heat production per source vs the same-year base case over
+    the window (GWh, case minus base, natural signs: + = turned up, - = turned down).
+    All heat buses of the region (district heating and households). Heat demand is fixed
+    in the model, so what goes up equals what goes down; the small rest is heat storage
+    (net discharge), heat shedding or a demand change (shown as 'Heat demand', + = more).
+    Returns (Series group -> GWh, {group: (color, hatched)}) or None (base not solved)."""
+    def cell(c):
+        e = energy[(energy.weather_year == year) & (energy.case == c) & (energy.kind == "heat")]
+        return e.set_index("group").GWh, e.set_index("group").color
+
+    if not ((energy.weather_year == year) & (energy.case == base_case)
+            & (energy.kind == "heat")).any():
+        return None
+    (c, colors), (b, _) = cell(case), cell(base_case)
+    d = c.sub(b, fill_value=0.0)
+    if HEAT_DEMAND in d:  # injection is negative for a demand: + = more demand
+        d[HEAT_DEMAND] = -d[HEAT_DEMAND]
+    style = {}
+    for g in d.index:
+        col = colors.get(g)
+        col = col if isinstance(col, str) and col else "#9e9e9e"
+        style[g] = (("#dd2e23", False) if g == SHED else
+                    ("#a6a6a6", True) if g == HEAT_DEMAND else
+                    (col, g in HEAT_ELECTRIC))
+    return d, style
+
+
+HEAT_ORDER = ["Biomass CHP", "Gas CHP", "Waste CHP", "Coal", "Oil", "Biomass boilers",
+              "Gas boilers", "Oil boilers", "Heat pumps", "Resistive heaters",
+              "Thermal storage", "Other", HEAT_DEMAND, SHED]
+
+
+def heat_plot(results, cases, labels, solved, min_frac=0.01, min_inside=0.05):
+    """One column per outage case: change of heat production per source (GWh, case minus
+    same-year no-outage case, 1 Dec - 1 Mar), natural signs (above 0 turned up, below 0
+    turned down). Heat demand is fixed, so up and down balance. Hatched = electric heat
+    (heat pumps, resistive heaters), i.e. the power-to-heat the compensation plot shows
+    turned down. Sources below min_frac of the year's largest column are merged."""
+    res = {c: r for c, r in results.items() if r}
+    scale = max([1.0] + [max(r[0][r[0] > 0].sum(), -r[0][r[0] < 0].sum())
+                         for r in res.values()])
+    keep = {g for r in res.values() for g, v in r[0].items()
+            if abs(v) >= min_frac * scale or (g == SHED and v > 0)}
+    style = {g: st for r in res.values() for g, st in r[1].items()}
+    style[OTHER_HEAT] = ("#e0e0e0", False)
+    merged = {}
+    for c, r in res.items():
+        s = r[0]
+        small = s[~s.index.isin(keep)]
+        merged[c] = pd.concat([s[s.index.isin(keep)],
+                               pd.Series({OTHER_HEAT: small.sum()})
+                               if len(small) and abs(small.sum()) >= 0.005 * scale
+                               else pd.Series(dtype=float)])
+    order = sorted({g for s in merged.values() for g in s.index},
+                   key=lambda g: (HEAT_ORDER.index(g) if g in HEAT_ORDER else
+                                  len(HEAT_ORDER) - 2.5, g))
+
+    pos = x_positions(cases)
+    fig, ax = plt.subplots(figsize=(12.5, 6.2), constrained_layout=True)
+    tops, bottoms, notes = [0.0], [0.0], []
+    for case in cases:
+        x = pos[case]
+        if case not in solved or case not in merged:
+            notes.append((x, "not solved"))
             continue
         s = merged[case]
+        if s.abs().max() < 0.005 * scale:
+            notes.append((x, "no change"))
+            continue
         up, down = 0.0, 0.0
         for g in order:
             v = float(s.get(g, 0.0))
@@ -656,19 +867,26 @@ def comp_plot(results, cases, labels, solved, min_share=1.0, min_inside=4.0):
             ax.bar(x, abs(v), bottom=bottom, width=0.7, color=col, lw=0.8,
                    edgecolor="#7f0000" if g == SHED else "white",
                    hatch="////" if g == SHED else ("xx" if hatched else None), label=g)
-            if abs(v) >= min_inside:
-                ax.text(x, bottom + abs(v) / 2, f"{v:.0f} %", ha="center", va="center",
-                        fontsize=8, color=_text_color(col if col.startswith("#") else "#9e9e9e"))
+            if abs(v) >= min_inside * scale:
+                ax.text(x, bottom + abs(v) / 2, f"{v:+,.0f}",
+                        ha="center", va="center", fontsize=8,
+                        color=_text_color(col if col.startswith("#") else "#9e9e9e"))
             if v > 0:
                 up += v
             else:
                 down += v
-        shed = float(s.get(SHED, 0.0))
-        note = f"{results[case][0]:,.0f} GWh\nlost import"
-        if shed > 0:
-            note += f"\nshed {shed:.1f} %"
-        ax.text(x, max(up, 100) + 2, note, ha="center", va="bottom", fontsize=7.5)
+        electric = float(s.reindex(list(HEAT_ELECTRIC)).fillna(0.0).sum())
+        note = f"electric heat\n{electric:+,.0f} GWh"
+        ax.text(x, up + 0.02 * scale, note, ha="center", va="bottom", fontsize=7.5)
+        tops.append(up)
+        bottoms.append(down)
 
+    lo, hi = min(bottoms), max(tops)
+    span = max(hi - lo, 1.0)
+    ax.set_ylim(lo - 0.08 * span if lo < 0 else 0, hi + 0.2 * span)
+    for x, text in notes:  # in the upper half, clear of the zero line
+        ax.text(x, ax.get_ylim()[1] * 0.45, text, ha="center", va="center", rotation=90,
+                fontsize=9, color="#8a8a8a")
     xs = sorted(pos.values())
     for a, b in zip(xs, xs[1:]):
         if b - a > 1:
@@ -676,18 +894,22 @@ def comp_plot(results, cases, labels, solved, min_share=1.0, min_inside=4.0):
     ax.axhline(0, color="#1a1a1a", lw=0.8)
     ax.set_xticks([pos[c] for c in cases], case_ticks(cases, labels), fontsize=8.5)
     ax.set_xlim(min(xs) - 0.6, max(xs) + 0.6)
-    low = min([0.0] + [s[s < 0].sum() for s in merged.values()])
-    ax.set_ylim(min(low * 1.3, -2), 125)
-    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0f} %"))
-    ax.set_ylabel("share of the lost net import covered by each change\n"
-                  "(vs same-year no-outage case, 1 Dec – 1 Mar)")
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    ax.set_ylabel("change in heat production vs same-year no-outage case\n"
+                  "(GWh, 1 Dec – 1 Mar; above 0 turned up · below 0 turned down)")
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
     handles = {lab: h for h, lab in zip(*ax.get_legend_handles_labels())}
     shown = [g for g in reversed(order) if g in handles]
     ax.legend([handles[g] for g in shown], shown, loc="upper left", bbox_to_anchor=(1.01, 1.0),
-              frameon=False, fontsize=8.5, title="cross-hatched = less use", title_fontsize=8)
+              frameon=False, fontsize=8.5, title_fontsize=8,
+              title="all heat in DK2 (district heating + households)\n"
+                    "heat demand is fixed: up = down\n"
+                    "cross-hatched = electric heat (power-to-heat)")
     return fig
+
+
+OTHER_HEAT = "Small changes (merged)"
 
 
 def merge(base, extra):
@@ -737,7 +959,8 @@ def main(*config_paths):
     print(table.drop(columns="network_mtime").round(2).to_string(index=False))
 
     labels = opts.get("case_labels") or {}
-    fig = plot(table, years, cases, labels)
+    ref_case = (opts.get("heatmap") or {}).get("reference_case", "base_weather")
+    fig = plot(table, years, cases, labels, pct_reference(table, reference, ref_case))
     fig.savefig(f"{stem}.png", dpi=200, bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {stem}.png and {stem}.csv")
@@ -790,16 +1013,35 @@ def main(*config_paths):
         for c, r in results.items():
             if r:
                 rows += [{"weather_year": year, "case": c, "component": n, "GWh": v,
-                          "share_pct": v / r[0] * 100 if r[0] >= 1 else np.nan,
-                          "lost_import_GWh": r[0]} for n, v in r[1].items()]
+                          "direction": r["direction"].get(n, ""),
+                          "share_pct": v / r["lost"] * 100 if r["lost"] >= COMP_MIN_GWH
+                          else np.nan, "lost_import_GWh": r["lost"]}
+                         for n, v in r["comp"].items()]
         fig = comp_plot(results, outage_cases, labels, solved)
         fig.savefig(f"{comp_stem}_{year}.png", dpi=200, bbox_inches="tight")
         plt.close(fig)
     comp = pd.DataFrame(rows)
     comp.round(3).to_csv(f"{comp_stem}.csv", index=False)
     if len(comp):
-        print(comp[comp.share_pct.abs() >= 0.5].round(1).to_string(index=False))
+        print(comp[comp.GWh.abs() >= 1].round(1).to_string(index=False))
     print(f"wrote {comp_stem}_*.png and {comp_stem}.csv")
+
+    # heat shift: which heat sources replace the electric heating that is turned down
+    heat_stem = folder("heat_shift") / f"heat_shift_{label}"
+    rows = []
+    for year in years:
+        solved = set(table.loc[table.weather_year == year, "case"])
+        if base_case not in solved:
+            continue
+        results = {c: heat_shift(energy, year, c, base_case)
+                   for c in outage_cases if c in solved}
+        rows += [{"weather_year": year, "case": c, "source": g, "GWh": v}
+                 for c, r in results.items() if r for g, v in r[0].items()]
+        fig = heat_plot(results, outage_cases, labels, solved)
+        fig.savefig(f"{heat_stem}_{year}.png", dpi=200, bbox_inches="tight")
+        plt.close(fig)
+    pd.DataFrame(rows).round(3).to_csv(f"{heat_stem}.csv", index=False)
+    print(f"wrote {heat_stem}_*.png and {heat_stem}.csv")
 
     ev_stem = folder("events") / f"shedding_events_{label}"
     ev = find_events(hourly)
