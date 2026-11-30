@@ -7,7 +7,7 @@
 #SBATCH --exclusive
 #SBATCH --mem=0
 #SBATCH --time=24:00:00
-#SBATCH --array=0-174%4
+#SBATCH --array=0-174%8
 #SBATCH --chdir=/work/users/s203684/projects/Master_Thesis_Private
 #SBATCH --output=logs/%x-%A_%a.out
 #SBATCH --error=logs/%x-%A_%a.err
