@@ -2,10 +2,15 @@
 """Which technology sets DK2's electricity price? Price duration curves coloured by the
 price-setter of each hour.
 
-Standalone (not part of the Snakemake workflow). For every solved case, the hourly
-electricity price on DK2's AC bus (plotting.region, default DK0 0AC) from 1 Nov to 1 Apr
-(the outage period plus a month before and after), sorted from the highest to the lowest
-hour; every hour is a dot coloured by the unit that sets the price in that hour.
+Standalone (not part of the Snakemake workflow). Event dates are not fixed: the baseline
+analysis picks one window per campaign and duration (event_windows.csv), so all cases of
+one duration share the same hours. One figure per network variant, weather year and
+duration, with a panel per case of that duration plus the no-outage baseline.
+
+Each panel: the hourly electricity price on DK2's AC bus (plotting.region, default
+DK0 0AC) over the event window plus padding on both sides (plotting.price_setter_padding_
+hours, default: the event length, at least 1 week and at most 30 days), sorted from the
+highest to the lowest hour; every hour is a dot coloured by the unit that sets the price.
 
 Price-setter = a unit running PARTIALLY in that hour (neither off nor at its limit): it
 delivers the next MWh, so the price equals its marginal value. If several are partial,
@@ -24,18 +29,21 @@ Units on the low-voltage side (household loads, rooftop solar, V2G, the shedding
 count while the distribution link is not full; when it is full they set the low-voltage
 price, not the AC price.
 
-Filled dots = hours inside the case's outage period; open dots = outside (cables in).
+Filled dots = hours inside the event window (for the baseline: the same hours, no outage);
+open dots = padding hours before and after.
 
-Reads every {output_directory}/{weather_year}/{case}/network_solved.nc that exists.
-Run from the repository root (config files merged in order, as plot_disruption_spread.py)::
+Reads {output_root}/base_cases/{variant}/{weather_year}/event_windows.csv and every
+network_solved.nc that exists (baseline: base_weather/, cases: {output_root}/{campaign}/
+{variant}/{weather_year}/{case}/). Run from the repository root, config files merged in
+order (common file first, as for Snakemake)::
 
-    pixi run python scripts/plot_price_setter.py [config.yaml ...]
-    pixi run python scripts/plot_price_setter.py config/config.interconnector_disruption.yaml config/config.interconnector_disruption_2035_w_V2G.yaml
+    pixi run python scripts/plot_price_setter.py config/config.disruption_common.yaml config/config.interconnector_disruption.yaml
+    pixi run python scripts/plot_price_setter.py config/config.disruption_common.yaml config/config.fuel_disruption.yaml
 
-Output: {output_directory}/plots/price_setter/
-    price_setter_<label>_<weather year>.png   one panel per case
-    price_setter_<label>_hourly.csv           price and price-setter per hour and cell
-    price_setter_<label>_summary.csv          hours and median price per price-setter
+Output: {output_root}/{campaign}/plots/price_setter/
+    price_setter_<label>_<variant>_<weather year>_<hours>h.png   one panel per case
+    price_setter_<label>_hourly.csv     price, price-setter, in-event flag per hour and cell
+    price_setter_<label>_summary.csv    hours and median price per price-setter
 """
 import re
 import sys
@@ -54,9 +62,10 @@ from scripts.outage_helpers import (  # noqa: E402
     COLOR_OVERRIDES, INTERCONNECTOR_NAMES, POWER_RULES, build_colors, missing_demand,
     region_balance,
 )
-from scripts.plot_disruption_spread import CONFIG, load_config  # noqa: E402
+from scripts.plot_disruption_spread import load_config  # noqa: E402
 
-WINDOW = ("2013-11-01", "2014-04-01")   # model calendar, end exclusive
+CONFIGS = ["config/config.disruption_common.yaml", "config/config.interconnector_disruption.yaml"]
+BASE = "base_weather"
 LINTHRESH = 10.0                        # EUR/MWh: linear below, logarithmic above
 SHED, CURT, STORE, FLEX, UNCLEAR = ("Load shedding", "Curtailment (wind/solar)", "Storage",
                                     "Flexible demand", "unclear")
@@ -73,7 +82,66 @@ def group(carrier):
     return "Other"
 
 
-def price_setters(n, region, window=WINDOW):
+def duration_label(hours):
+    if hours == 168:
+        return "1 week"
+    if hours % 24 == 0:
+        return f"{hours // 24} day" + ("s" if hours > 24 else "")
+    return f"{hours} hour" + ("s" if hours > 1 else "")
+
+
+def case_label(stem, labels):
+    """'se_de' -> 'SE + DE', 'gas_66pct' -> 'gas -66 %'; plotting.case_labels wins."""
+    if stem in labels:
+        return labels[stem]
+    if stem == BASE:
+        return "no outage"
+    fuel = re.fullmatch(r"(.+)_(\d+)pct", stem)
+    if fuel:
+        return f"{fuel[1]} -{fuel[2]} %"
+    return " + ".join(part.upper() for part in stem.split("_"))
+
+
+def padding_hours(hours, opts):
+    pad = opts.get("price_setter_padding_hours")
+    return int(pad) if pad is not None else int(min(max(hours, 168), 720))
+
+
+def event_cells(cfg):
+    """One dict per (variant, weather year, duration) whose baseline has event windows:
+    variant, year, hours, start, end (end exclusive, model calendar) and paths
+    {case stem: network_solved.nc}, baseline first; case stem = case name without the
+    duration suffix. All cases of one duration share the window, so they compare 1:1."""
+    from scripts.analyse_disruption_windows import select_campaign_windows
+    from scripts.disruption_scenarios import scenario_definitions
+
+    campaign = cfg["campaign"]
+    if campaign == "baseline":
+        raise ValueError("Load a campaign config (interconnector or fuel) after the common one.")
+    root = Path(cfg["output_root"])
+    cases = scenario_definitions(cfg)
+    for variant in cfg["variants"]:
+        for year in cfg["weather_years"]:
+            base_dir = root / "base_cases" / variant / year
+            table = base_dir / "event_windows.csv"
+            if not table.exists():
+                print(f"no event windows yet: {table}")
+                continue
+            windows = select_campaign_windows(
+                pd.read_csv(table, dtype={"variant": str, "weather_year": str}), campaign)
+            for w in windows.sort_values("duration_hours").itertuples():
+                hours = int(w.duration_hours)
+                paths = {BASE: base_dir / BASE / "network_solved.nc"}
+                for case, definition in cases.items():
+                    if definition["duration_hours"] == hours:
+                        stem = case.removesuffix(f"_{hours}h")
+                        paths[stem] = root / campaign / variant / year / case / "network_solved.nc"
+                yield {"variant": str(variant), "year": str(year), "hours": hours,
+                       "start": pd.Timestamp(w.start), "end": pd.Timestamp(w.end),
+                       "paths": paths}
+
+
+def price_setters(n, region, window):
     """-> DataFrame (price, setter) per hour in the window for the region's AC price."""
     sn = n.snapshots[(n.snapshots >= window[0]) & (n.snapshots < window[1])]
     ac, lv = region, f"{region} low voltage"
@@ -176,15 +244,8 @@ def setter_order(names):
     return sorted(names, key=rank)
 
 
-def outage_mask(index, outages):
-    inside = pd.Series(False, index=index)
-    for o in outages or []:
-        inside |= (index >= pd.Timestamp(o["start"])) & (index < pd.Timestamp(o["end"]))
-    return inside
-
-
-def plot_year(cells, cases, labels, colors, outages, region_label):
-    # cells: {case: DataFrame(price, setter)}; one panel per configured case
+def plot_event(cells, cases, labels, colors, cell, region_label):
+    # cells: {case stem: DataFrame(price, setter, inside)}; one panel per case stem
     ncols = 4
     nrows = int(np.ceil(len(cases) / ncols))
     fig, axes = plt.subplots(nrows, ncols, figsize=(4.2 * ncols, 3.4 * nrows), sharex=True,
@@ -192,14 +253,12 @@ def plot_year(cells, cases, labels, colors, outages, region_label):
     axes = np.atleast_1d(axes).ravel()
     present = setter_order({s for d in cells.values() for s in d.setter.unique()})
     for ax, case in zip(axes, cases):
-        ax.set_title(labels.get(case, case), fontsize=9)
+        ax.set_title(case_label(case, labels), fontsize=9)
         if case not in cells:
             ax.text(0.5, 0.5, "not solved", transform=ax.transAxes, ha="center",
                     va="center", color="#8a8a8a")
         else:
-            d = cells[case].copy()
-            d["inside"] = outage_mask(d.index, outages.get(case)).to_numpy()
-            d = d.sort_values("price", ascending=False, kind="mergesort").reset_index(drop=True)
+            d = cells[case].sort_values("price", ascending=False, kind="mergesort").reset_index(drop=True)
             for s in present:
                 for inside in (True, False):
                     sub = d[(d.setter == s) & (d.inside == inside)]
@@ -220,57 +279,70 @@ def plot_year(cells, cases, labels, colors, outages, region_label):
     for ax in axes[::ncols]:
         ax.set_ylabel(f"electricity price {region_label} (€/MWh)", fontsize=8.5)
     for ax in axes[(nrows - 1) * ncols:]:
-        ax.set_xlabel("hours 1 Nov – 1 Apr, highest price first", fontsize=8.5)
+        ax.set_xlabel(f"hours {cell['shown'][0]:%d %b} – {cell['shown'][1]:%d %b}, "
+                      "highest price first", fontsize=8.5)
+    fig.suptitle(f"{cell['variant']}, weather {cell['year']}: {duration_label(cell['hours'])} "
+                 f"event {cell['start']:%d %b %H:%M} – {cell['end']:%d %b %H:%M} "
+                 "(model calendar)", fontsize=10)
     handles = [plt.Line2D([], [], marker="o", ls="", ms=6, color=colors.get(s, "#9e9e9e"),
                           label=s) for s in present]
     handles += [plt.Line2D([], [], marker="o", ls="", ms=6, color="#4d4d4d",
-                           label="filled: hour inside the outage"),
+                           label="filled: hour inside the event window"),
                 plt.Line2D([], [], marker="o", ls="", ms=6, mfc="none", mec="#4d4d4d",
-                           label="open: hour outside (cables in)")]
+                           label="open: hour before or after it")]
     fig.legend(handles=handles, loc="outside lower center", ncol=min(len(handles), 6),
                frameon=False, fontsize=8.5, title="price set by", title_fontsize=9)
     return fig
 
 
+def shown_window(cell, snapshots, opts):
+    """Event window plus padding, clipped to the network calendar (end exclusive)."""
+    pad = pd.Timedelta(hours=padding_hours(cell["hours"], opts))
+    return (max(cell["start"] - pad, snapshots[0]),
+            min(cell["end"] + pad, snapshots[-1] + pd.Timedelta(hours=1)))
+
+
 def main(*config_paths):
-    cfg = load_config(config_paths or [CONFIG])["disruption"]
+    cfg = load_config(config_paths or CONFIGS)["disruption"]
     opts = cfg.get("plotting", {})
     region, label = opts.get("region", "DK0 0AC"), opts.get("region_label", "DK2")
-    cases = list(cfg["cases"])
     labels = opts.get("case_labels") or {}
-    outages = {c: (v or {}).get("interconnector_outages") for c, v in cfg["cases"].items()}
-    out_dir = Path(cfg["output_directory"])
-    fig_dir = out_dir / "plots" / "price_setter"
+    fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "price_setter"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
     hourly, colors = [], dict(FIXED_COLORS)
-    for year in cfg["weather_years"]:
-        cells = {}
-        for case in cases:
-            path = out_dir / year / case / "network_solved.nc"
+    for cell in event_cells(cfg):
+        cases, cells = list(cell["paths"]), {}
+        for case, path in cell["paths"].items():
             if not path.exists():
                 continue
             print(f"loading {path}")
             n = pypsa.Network(path)
+            cell.setdefault("shown", shown_window(cell, n.snapshots, opts))
             bc = build_colors(n)
             colors.update({g: bc[g] for g in PLANT_ORDER if g in bc})
             colors.update({f"Cable: {name}": COLOR_OVERRIDES.get(name, "#5e3c99")
                            for name in INTERCONNECTOR_NAMES.values()})
-            cells[case] = price_setters(n, region)
-            hourly.append(cells[case].assign(weather_year=year, case=case))
+            d = price_setters(n, region, cell["shown"])
+            d["inside"] = (d.index >= cell["start"]) & (d.index < cell["end"])
+            cells[case] = d
+            hourly.append(d.assign(variant=cell["variant"], weather_year=cell["year"],
+                                   duration_hours=cell["hours"], case=case))
         if not cells:
             continue
-        fig = plot_year(cells, cases, labels, colors, outages, label)
-        png = fig_dir / f"price_setter_{label}_{year}.png"
+        fig = plot_event(cells, cases, labels, colors, cell, label)
+        png = fig_dir / (f"price_setter_{label}_{cell['variant']}_{cell['year']}_"
+                         f"{cell['hours']}h.png")
         fig.savefig(png, dpi=200, bbox_inches="tight")
         plt.close(fig)
         print(f"wrote {png}")
 
     if hourly:
+        keys = ["variant", "weather_year", "duration_hours", "case"]
         h = pd.concat(hourly).rename_axis("model_snapshot").reset_index()
-        h[["weather_year", "case", "model_snapshot", "price", "setter"]].to_csv(
+        h[keys + ["model_snapshot", "inside", "price", "setter"]].to_csv(
             fig_dir / f"price_setter_{label}_hourly.csv", index=False, float_format="%.2f")
-        s = (h.groupby(["weather_year", "case", "setter"])
+        s = (h.groupby(keys + ["inside", "setter"])
              .agg(hours=("price", "size"), median_price=("price", "median"))
              .reset_index())
         s.to_csv(fig_dir / f"price_setter_{label}_summary.csv", index=False, float_format="%.1f")

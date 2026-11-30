@@ -2,8 +2,11 @@
 """Electricity revenue and profit of DK2's technologies, with scarcity prices replaced by
 the cost of the marginal technology.
 
-Standalone (not part of the Snakemake workflow). Window 1 Dec - 1 Mar (plotting.heatmap.
-window), DK2 = plotting.region (default DK0 0AC), all cases and weather years.
+Standalone (not part of the Snakemake workflow). DK2 = plotting.region (default DK0 0AC).
+Event dates are not fixed: the baseline analysis picks one window per campaign and
+duration (event_windows.csv), shared by all cases of that duration. One figure per network
+variant, weather year, duration and metric, one column per case of that duration plus the
+no-outage baseline, all summed over the SAME event hours.
 
 Adjusted price per hour (AC bus):
   - normal hours (price below plotting.heatmap.scarcity_price): the model price
@@ -13,8 +16,10 @@ Adjusted price per hour (AC bus):
         cost = (fuel price + operating cost - sum of other outputs x their price) / eff
     where the other outputs are CO2 (price < 0, so it adds the CO2 cost) and, for CHPs,
     heat (subtracted: the heat revenue lowers the electricity cost). Fuel, heat and CO2
-    prices are each bus's median over the normal hours, so scarcity spikes on those buses
-    do not leak in. If no unit runs, the costliest available unit is used.
+    prices are each bus's median over the normal hours of the event window plus padding
+    (as plot_price_setter.py), so a 1-hour event still has stable reference prices and
+    scarcity spikes on those buses do not leak in. If no unit runs, the costliest
+    available unit is used.
 
 Per technology group (as in the dispatch plots):
   revenue  = adjusted price x electricity delivered (wind, solar, power plants, CHPs,
@@ -24,16 +29,16 @@ Per technology group (as in the dispatch plots):
 CHPs: only their ELECTRICITY revenue is counted (heat revenue is not), so their revenue
 is underestimated and their profit even more (they carry all of their fuel cost).
 
-Two figures per weather year (one stacked column per case, M€) and a CSV that also holds
-the revenue at the unadjusted model price:
-  {output_directory}/plots/revenue/revenue_<label>_<year>.png
-  {output_directory}/plots/revenue/profit_<label>_<year>.png
-  {output_directory}/plots/revenue/revenue_<label>.csv
+Figures (stacked column per case; M€ for events of a week or longer, k€ below) and a CSV
+in EUR that also holds the revenue at the unadjusted model price:
+  {output_root}/{campaign}/plots/revenue/revenue_<label>_<variant>_<year>_<hours>h.png
+  {output_root}/{campaign}/plots/revenue/profit_<label>_<variant>_<year>_<hours>h.png
+  {output_root}/{campaign}/plots/revenue/revenue_<label>.csv
 
-Run from the repository root (config files merged in order, as plot_disruption_spread.py)::
+Run from the repository root, config files merged in order (common file first)::
 
-    pixi run python scripts/plot_revenue.py [config.yaml ...]
-    pixi run python scripts/plot_revenue.py config/config.interconnector_disruption.yaml config/config.interconnector_disruption_2035_w_V2G.yaml
+    pixi run python scripts/plot_revenue.py config/config.disruption_common.yaml config/config.interconnector_disruption.yaml
+    pixi run python scripts/plot_revenue.py config/config.disruption_common.yaml config/config.fuel_disruption.yaml
 """
 import re
 import sys
@@ -49,11 +54,11 @@ import pypsa
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.outage_helpers import POWER_RULES, SUPPLY_ORDER, build_colors  # noqa: E402
-from scripts.plot_disruption_spread import (  # noqa: E402
-    CONFIG, _text_color, case_ticks, load_config, x_positions,
+from scripts.plot_disruption_spread import _text_color, load_config, x_positions  # noqa: E402
+from scripts.plot_price_setter import (  # noqa: E402
+    CONFIGS, case_label, duration_label, event_cells, shown_window,
 )
 
-DEFAULT_WINDOW = ("2013-12-01", "2014-03-01")
 DEFAULT_SCARCITY = 1000.0
 STORAGE_RE = r"discharger|V2G"
 CHP_NOTE = ("CHPs: electricity revenue only (heat revenue not counted) - "
@@ -71,16 +76,21 @@ def ports(links):
     return sorted(int(c[3:]) for c in links.columns if re.fullmatch(r"bus\d+", c))
 
 
-def cell_economics(n, region, window, scarcity):
-    """-> (DataFrame group x [revenue, revenue_model_price, cost, profit] in M€,
-           Series adjusted price, Series model price)"""
+def cell_economics(n, region, window, scarcity, ref_window):
+    """-> (DataFrame group x [revenue, revenue_model_price, cost, profit] in EUR summed over
+           window, Series adjusted price, Series model price); reference bus prices are
+           medians over the normal hours of ref_window (which contains window)."""
     sn = n.snapshots[(n.snapshots >= window[0]) & (n.snapshots < window[1])]
     ac, lv = region, f"{region} low voltage"
     elec = [ac, lv]
     lam = n.buses_t.marginal_price.loc[sn]
     price = lam[ac]
     normal = price < scarcity
-    ref = lam[normal].median() if normal.any() else lam.median()   # bus price, normal hours
+    ref_sn = n.snapshots[(n.snapshots >= ref_window[0]) & (n.snapshots < ref_window[1])]
+    ref_lam = n.buses_t.marginal_price.loc[ref_sn]
+    ref_normal = ref_lam[ac] < scarcity
+    # bus price, normal hours
+    ref = ref_lam[ref_normal].median() if ref_normal.any() else ref_lam.median()
     L = n.links
     P = ports(L)
     p0 = n.links_t.p0.loc[sn]
@@ -108,7 +118,7 @@ def cell_economics(n, region, window, scarcity):
     cost = pd.Series({k: unit_cost(k) for k in plants}, dtype=float)
     running = p0[plants] > 1.0
     costliest = running.mul(cost).where(running).max(axis=1)
-    fallback = cost.max() if len(cost) else float(price[normal].median())
+    fallback = cost.max() if len(cost) else float(ref_lam[ac][ref_normal].median())
     adj = price.where(normal, costliest.fillna(fallback))
 
     rows = {}
@@ -146,9 +156,9 @@ def cell_economics(n, region, window, scarcity):
     for k in L.index[L.bus0.isin(elec) & L.carrier.str.contains(r"battery charger|BEV charger")
                      & L.carrier.str.contains("battery")]:
         add(group(L.at[k, "carrier"]), 0.0, 0.0, float((p0[k] * adj).sum()))
-    df = pd.DataFrame(rows, index=["revenue", "revenue_model_price", "cost"]).T / 1e6
+    df = pd.DataFrame(rows, index=["revenue", "revenue_model_price", "cost"]).T
     df["profit"] = df.revenue - df.cost
-    df = df[(df.abs() > 0.05).any(axis=1)]
+    df = df[(df.abs() > 50.0).any(axis=1)]   # drop groups below 50 EUR in every column
     return df, adj, price
 
 
@@ -156,8 +166,15 @@ def order_groups(groups):
     return sorted(groups, key=lambda g: (SUPPLY_ORDER.index(g) if g in SUPPLY_ORDER else 99, g))
 
 
-def plot_metric(data, metric, cases, labels, colors, solved, title_note):
-    """data: {case: DataFrame from cell_economics}; one stacked column per case."""
+def unit_for(hours):
+    # M€ for an event of a week or longer, k€ below (a 1-hour event is worth ~0.1 M€)
+    return ("M€", 1e6) if hours >= 168 else ("k€", 1e3)
+
+
+def plot_metric(data, metric, cases, labels, colors, title_note, cell):
+    """data: {case stem: DataFrame from cell_economics, already in `unit`}; one stacked
+    column per case stem (baseline first)."""
+    unit = unit_for(cell["hours"])[0]
     pos = x_positions(cases)
     groups = order_groups({g for d in data.values() for g in d.index})
     fig, ax = plt.subplots(figsize=(12.5, 6.2), constrained_layout=True)
@@ -188,10 +205,10 @@ def plot_metric(data, metric, cases, labels, colors, solved, title_note):
             else:
                 down += v
         total = float(s.sum())
-        note = f"{total:,.0f} M€"
+        note = f"{total:,.0f} {unit}"
         if metric == "revenue":   # revenue at the unadjusted model price, as text only
             model = float(data[case]["revenue_model_price"].sum())
-            note += f"\n(model price:\n{model:,.0f} M€)"
+            note += f"\n(model price:\n{model:,.0f} {unit})"
         ax.text(x, up + 0.02 * scale, note, ha="center", va="bottom", fontsize=8)
         tops.append(up * 1.12 if metric == "revenue" else up)
         bottoms.append(down)
@@ -203,12 +220,16 @@ def plot_metric(data, metric, cases, labels, colors, solved, title_note):
         if b - a > 1:
             ax.axvline((a + b) / 2, color="#9e9e9e", lw=0.8, ls=":")
     ax.axhline(0, color="#1a1a1a", lw=0.8)
-    ax.set_xticks([pos[c] for c in cases], case_ticks(cases, labels), fontsize=8.5)
+    ax.set_xticks([pos[c] for c in cases],
+                  [case_label(c, labels).replace(" + ", " +\n").replace(" -", "\n-")
+                   for c in cases], fontsize=8.5)
     ax.set_xlim(min(xs) - 0.6, max(xs) + 0.6)
     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"))
     what = ("electricity revenue" if metric == "revenue"
             else "profit (electricity revenue - variable cost)")
-    ax.set_ylabel(f"{what} of DK2's technologies\n(M€, 1 Dec – 1 Mar)")
+    ax.set_ylabel(f"{what} of DK2's technologies\n({unit}, {duration_label(cell['hours'])} "
+                  f"event {cell['start']:%d %b %H:%M} – {cell['end']:%d %b %H:%M})")
+    ax.set_title(f"{cell['variant']}, weather {cell['year']} (model calendar)", fontsize=10)
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
     handles = {lab: h for h, lab in zip(*ax.get_legend_handles_labels())}
@@ -223,37 +244,40 @@ def plot_metric(data, metric, cases, labels, colors, solved, title_note):
 
 
 def main(*config_paths):
-    cfg = load_config(config_paths or [CONFIG])["disruption"]
+    cfg = load_config(config_paths or CONFIGS)["disruption"]
     opts = cfg.get("plotting", {})
     hm = opts.get("heatmap") or {}
     region, label = opts.get("region", "DK0 0AC"), opts.get("region_label", "DK2")
-    window = tuple(hm.get("window") or DEFAULT_WINDOW)
     scarcity = float(hm.get("scarcity_price", DEFAULT_SCARCITY))
-    cases = list(cfg["cases"])
     labels = opts.get("case_labels") or {}
-    out_dir = Path(cfg["output_directory"])
-    fig_dir = out_dir / "plots" / "revenue"
+    fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "revenue"
     fig_dir.mkdir(parents=True, exist_ok=True)
     note_common = (f"scarcity hours (price ≥ {scarcity:,.0f} €/MWh) priced at the\n"
                    "cost of the most expensive running DK2 unit\n"
                    "hatched = CHP: electricity revenue only,\n"
                    "heat revenue not counted (underestimated)")
     rows, colors = [], {}
-    for year in cfg["weather_years"]:
-        data = {}
-        for case in cases:
-            path = out_dir / year / case / "network_solved.nc"
+    for cell in event_cells(cfg):
+        cases, data = list(cell["paths"]), {}
+        factor = unit_for(cell["hours"])[1]
+        window = (cell["start"], cell["end"])
+        tag = f"{cell['variant']} {cell['year']} {cell['hours']}h"
+        for case, path in cell["paths"].items():
             if not path.exists():
                 continue
             print(f"loading {path}")
             n = pypsa.Network(path)
             colors.update(build_colors(n))
-            df, adj, price = cell_economics(n, region, window, scarcity)
-            data[case] = df
+            df, adj, price = cell_economics(n, region, window, scarcity,
+                                            shown_window(cell, n.snapshots, opts))
+            data[case] = df / factor
             scarce = price >= scarcity
-            print(f"  {year} {case}: {int(scarce.sum())} scarcity hours, replacement price "
+            print(f"  {tag} {case}: {int(scarce.sum())} scarcity hours, replacement price "
                   f"median {adj[scarce].median() if scarce.any() else float('nan'):,.0f} €/MWh")
-            rows += [{"weather_year": year, "case": case, "group": g, **r.round(3).to_dict()}
+            rows += [{"variant": cell["variant"], "weather_year": cell["year"],
+                      "duration_hours": cell["hours"], "start": cell["start"], "end": cell["end"],
+                      "case": case, "group": g,
+                      **r.round(0).add_suffix("_EUR").to_dict()}
                      for g, r in df.iterrows()]
         if not data:
             continue
@@ -261,8 +285,9 @@ def main(*config_paths):
             note = note_common + ("\nprofit: minus fuel, CO2 and operating cost;\n"
                                   "CHPs carry all their fuel cost (strongly\n"
                                   "underestimated)" if metric == "profit" else "")
-            fig = plot_metric(data, metric, cases, labels, colors, set(data), note)
-            png = fig_dir / f"{metric}_{label}_{year}.png"
+            fig = plot_metric(data, metric, cases, labels, colors, note, cell)
+            png = fig_dir / (f"{metric}_{label}_{cell['variant']}_{cell['year']}_"
+                             f"{cell['hours']}h.png")
             fig.savefig(png, dpi=200, bbox_inches="tight")
             plt.close(fig)
             print(f"wrote {png}")
