@@ -17,9 +17,11 @@
 #   sector       plot_sector_fuel_heatmap.py  fuel campaign, every variant, 2013-2014
 #   dispatch     plot_outage_dispatch.py      base cases (all variants, 2013-2014): all four
 #                                             figures; 2025 2013-2014 outage cases: dispatch
-#                                             year + zoom
+#                                             year + zoom; 2025 worst case (all 3 cables
+#                                             out, 90 days) in every weather year: same two
 # Environment variables: PLOT_PYTHON (default python), DISPATCH_YEAR (default 2013-2014),
-# DISPATCH_VARIANT (default 2025), LOG_DIR (default logs/duration_plots).
+# DISPATCH_VARIANT (default 2025), WORST_CASE (default se_de_dk1_2160h),
+# LOG_DIR (default logs/duration_plots).
 # A failing step is reported and the others still run; the exit code is non-zero then.
 set -uo pipefail
 
@@ -27,6 +29,7 @@ PY=${PLOT_PYTHON:-python}
 LOG_DIR=${LOG_DIR:-logs/duration_plots}
 DISPATCH_YEAR=${DISPATCH_YEAR:-2013-2014}
 DISPATCH_VARIANT=${DISPATCH_VARIANT:-2025}
+WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
@@ -37,7 +40,7 @@ steps=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) if [[ " ${ALL_STEPS[*]} " == *" $arg "* ]]; then steps+=("$arg");
        else echo "Unknown step: $arg (steps: ${ALL_STEPS[*]})" >&2; exit 2; fi ;;
   esac
@@ -85,6 +88,12 @@ for step in "${steps[@]}"; do
       done
       shopt -s nullglob   # outage cases: dispatch year + zoom only
       for net in "$root/interconnector/$DISPATCH_VARIANT/$DISPATCH_YEAR"/*/network_solved.nc; do
+        run dispatch "$PY" scripts/plot_outage_dispatch.py "$net" "$(dirname "$net")/plots" \
+          dispatch_year dispatch_zoom
+      done
+      # worst case (default: all 3 cables out, 90 days): every other weather year too
+      for net in "$root/interconnector/$DISPATCH_VARIANT"/*/"$WORST_CASE"/network_solved.nc; do
+        [[ $net == */$DISPATCH_YEAR/* ]] && continue   # already done by the loop above
         run dispatch "$PY" scripts/plot_outage_dispatch.py "$net" "$(dirname "$net")/plots" \
           dispatch_year dispatch_zoom
       done
