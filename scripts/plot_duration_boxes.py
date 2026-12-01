@@ -12,8 +12,13 @@ of the Snakemake workflow), one network variant (disruption.default_variant, e.g
             shedding in the whole simulated year: box 25-75 %, line = median, whiskers =
             min-max (top = peak missing capacity)
   x mark  = solved, but no shedding all year; nothing = not solved
+  right   = the same MW as % of DK2 firm capacity (thermal plants and CHPs, hydro, hydrogen,
+            batteries; no wind, solar, interconnectors or V2G), read from the variant's
+            no-outage network of the reference weather year, as in plot_duration_spread.py
 Hours at or below plotting.shed_noise_mw are not shedding (same rule as the other
 duration plots). Each weather year picks its own event windows (event_windows.csv).
+A second figure has one panel with only the reference and plotting.duration_spread.
+focus_case (default se_de_dk1 = all three cables out), like the second spread figure.
 
 Hourly shedding is cached in the CSV below; a network is only reloaded when it is new or
 its file changed. Run from the repository root, config files merged in order (common
@@ -23,8 +28,10 @@ file first)::
 
 Output: {output_root}/{campaign}/plots/duration_boxes/
     duration_boxes_<label>_<variant>.png
+    duration_boxes_<label>_<variant>_<focus_case>.png    reference + focus case only
     duration_boxes_<label>_<variant>_hourly.csv   one row per hour with shedding (cache)
     duration_boxes_<label>_<variant>_runs.csv     one row per solved run (cache)
+    duration_boxes_<label>_<variant>_references.csv   firm capacity (cache)
 """
 import sys
 from pathlib import Path
@@ -39,7 +46,7 @@ import pypsa
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.outage_helpers import missing_demand, region_balance  # noqa: E402
 from scripts.disruption_plot_helpers import YEAR_COLORS, load_config  # noqa: E402
-from scripts.plot_duration_spread import short_label  # noqa: E402
+from scripts.plot_duration_spread import DEFAULT_FOCUS, references, short_label  # noqa: E402
 from scripts.disruption_plot_helpers import BASE, CONFIGS, case_label, event_cells  # noqa: E402
 
 GROUP_WIDTH = 0.82   # share of one duration slot filled by its weather-year boxes
@@ -140,23 +147,44 @@ def draw_panel(ax, runs, shed, cases, durations, labels, colors, offset, step):
     return len(slots)
 
 
-def box_plot(runs, hourly, years, cases, durations, labels, title):
-    """Two stacked panels (shared y-axis): reference + single outages, combined outages."""
+def add_firm_axis(ax, firm, label):
+    """Right-hand axis: the same MW as % of the region's firm capacity (a twin axis with
+    the limits times a constant, so its ticks sit exactly on the left values)."""
+    k = 100 / firm
+    tw = ax.twinx()
+    lo, hi = ax.get_ylim()
+    tw.set_ylim(lo * k, hi * k)
+    tw.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f} %"))
+    tw.set_ylabel(f"% of {label} firm capacity\n(100 % = {firm:,.0f} MW)", fontsize=9)
+    tw.spines["top"].set_visible(False)
+
+
+def box_plot(runs, hourly, years, cases, durations, labels, title, panels=None,
+             firm=None, label="DK2"):
+    """Stacked panels (shared y-axis), by default two: reference + single outages,
+    combined outages. panels = list of case lists, one per panel (e.g. [[BASE, case]]).
+    firm = the region's firm capacity (MW) for a right-hand % axis, None = no such axis."""
     colors = {y: YEAR_COLORS[i % len(YEAR_COLORS)] for i, y in enumerate(years)}
     step = GROUP_WIDTH / len(years)
     offset = {y: (i - (len(years) - 1) / 2) * step for i, y in enumerate(years)}
     shed = {p: g.shed_MW.to_numpy() for p, g in hourly.groupby("path")}
-    panels = split_cases(cases)
+    panels = panels or split_cases(cases)
     n_slots = [sum(1 if c == BASE else len(durations) for c in p) + CASE_GAP * (len(p) - 1)
                for p in panels]
-    fig, axes = plt.subplots(2, 1, figsize=(0.14 * len(years) * max(n_slots) + 2.5, 10.5),
+    fig, axes = plt.subplots(len(panels), 1, squeeze=False,
+                             figsize=(0.14 * len(years) * max(n_slots) + 2.5,
+                                      5.25 * len(panels) + 0.6 * (len(panels) == 1)),
                              sharey=True, constrained_layout=True)
+    axes = axes[:, 0]
     for ax, part, width in zip(axes, panels, n_slots):
         draw_panel(ax, runs, shed, part, durations, labels, colors, offset, step)
         # same x scale in both panels: the narrower one is left-aligned, empty on the right
         ax.set_xlim(-0.7, max(n_slots) - 1 + 0.7)
     ymax = max([float(v.max()) for v in shed.values() if len(v)] + [1.0])
     axes[0].set_ylim(0, ymax * 1.06)
+    if firm and firm > 0:
+        for ax in axes:
+            add_firm_axis(ax, firm, label)
     solved = set(runs.weather_year)
     handles = [plt.Rectangle((0, 0), 1, 1, facecolor=colors[y], alpha=0.55 if y in solved
                              else 0.15, edgecolor=colors[y]) for y in years]
@@ -164,11 +192,14 @@ def box_plot(runs, hourly, years, cases, durations, labels, title):
              for i, y in enumerate(years)]
     handles.append(plt.Line2D([], [], marker="x", ls="", color="#4d4d4d"))
     names.append("solved, no shedding")
-    fig.legend(handles, names, loc="outside upper center", ncol=len(names), frameon=False,
+    narrow = max(n_slots) < 4 * len(durations)   # one-case figure: legend in rows of 3
+    fig.legend(handles, names, loc="outside upper center",
+               ncol=min(len(names), 3) if narrow else len(names), frameon=False,
                fontsize=8.5, title="weather year   (box 25-75 %, line median, whiskers min-max)",
                title_fontsize=9)
     axes[0].set_title(title, fontsize=10.5, pad=10)
-    fig.get_layout_engine().set(h_pad=0.25)   # room for the case names under the top panel
+    if len(panels) > 1:   # room for the case names under the top panel
+        fig.get_layout_engine().set(h_pad=0.25)
     return fig
 
 
@@ -195,13 +226,24 @@ def main(*config_paths):
     hourly.to_csv(hourly_csv, index=False)
     cases = [BASE] + list(dict.fromkeys(c for c in runs.case if c != BASE))
     durations = sorted(int(h) for h in runs.duration_hours.unique())
-    fig = box_plot(runs, hourly, years, cases, durations, labels,
-                   f"Missing capacity in {label} in the hours with load shedding, by case, "
-                   f"outage duration and weather year: {variant}")
-    png = Path(f"{stem}.png")
-    fig.savefig(png, dpi=200, bbox_inches="tight")
-    plt.close(fig)
-    print(f"wrote {png}")
+    title = (f"Missing capacity in {label} in the hours with load shedding, by case, "
+             f"outage duration and weather year: {variant}")
+    # same focus case as the second duration_spread figure (default: all three cables out)
+    focus = str((opts.get("duration_spread") or {}).get("focus_case", DEFAULT_FOCUS))
+    figures = [(None, "")]
+    if focus in cases:
+        figures.append(([[BASE, focus]], f"_{focus}"))
+    # firm capacity of the variant's no-outage network (reference year), as in duration_spread
+    refs = references(runs.assign(variant=variant), reference, region, noise,
+                      Path(f"{stem}_references.csv"))
+    firm = refs[variant][0] if variant in refs else None
+    for panels, suffix in figures:
+        fig = box_plot(runs, hourly, years, cases, durations, labels, title, panels=panels,
+                       firm=firm, label=label)
+        png = Path(f"{stem}{suffix}.png")
+        fig.savefig(png, dpi=200, bbox_inches="tight")
+        plt.close(fig)
+        print(f"wrote {png}")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""How long do the load-shedding events last? One figure per interconnector case and
-outage duration (30 and 90 days), all weather years pooled.
+"""How long do the load-shedding events last? One figure for the worst case (all three
+cables out for 90 days), all weather years pooled.
 
 The shedding-events plot of plot_disruption_spread.py (archived), now per outage duration.
 Standalone (not part of the Snakemake workflow), interconnector campaign, network variant
@@ -10,8 +10,9 @@ year; any hour without shedding ends it. Two panels, x = event length (hours):
   top     share of the case's shedding hours that fall in events of that length,
           stacked by weather year (all years pooled = 100 %)
   bottom  one dot per event: peak missing capacity in the event (MW)
-Outage durations: plotting.shedding_events.duration_hours (default 720 and 2160 h). All
-figures share their axes, so cases and durations compare directly.
+Cases: plotting.shedding_events.cases (default se_de_dk1 = all three cables out).
+Outage durations: plotting.shedding_events.duration_hours (default 2160 h = 90 days).
+With more cases or durations, all figures share their axes, so they compare directly.
 
 Hourly shedding comes from the cache of plot_duration_boxes.py (same folders); networks
 not in it are read and added. Run from the repository root, config files merged in order
@@ -39,8 +40,10 @@ from scripts.disruption_plot_helpers import (  # noqa: E402
     BASE, CONFIGS, YEAR_COLORS, case_label, duration_label, load_config, ordered_years,
 )
 from scripts.plot_duration_boxes import collect  # noqa: E402
+from scripts.plot_duration_spread import DEFAULT_FOCUS  # noqa: E402
 
-DEFAULT_HOURS = [720, 2160]
+DEFAULT_HOURS = [2160]
+DEFAULT_CASES = [DEFAULT_FOCUS]   # se_de_dk1: all three cables out
 EVENT_COLS = ["weather_year", "case", "duration_hours", "start", "length_h", "peak_MW"]
 
 
@@ -155,8 +158,9 @@ def main(*config_paths):
     region, label = opts.get("region", "DK0 0AC"), opts.get("region_label", "DK2")
     noise = float(opts.get("shed_noise_mw", 0.1))
     labels = opts.get("case_labels") or {}
-    durations = [int(h) for h in ((opts.get("shedding_events") or {})
-                                  .get("duration_hours") or DEFAULT_HOURS)]
+    ev_opts = opts.get("shedding_events") or {}
+    durations = [int(h) for h in (ev_opts.get("duration_hours") or DEFAULT_HOURS)]
+    wanted = [str(c) for c in (ev_opts.get("cases") or DEFAULT_CASES)]
     variant = str(cfg["default_variant"])
     years = ordered_years(cfg)
     colors = {y: YEAR_COLORS[i % len(YEAR_COLORS)] for i, y in enumerate(years)}
@@ -174,8 +178,12 @@ def main(*config_paths):
     runs.to_csv(f"{cache}_runs.csv", index=False)
     hourly.to_csv(f"{cache}_hourly.csv", index=False)
     events = pd.concat([find_events(runs, hourly, h) for h in durations], ignore_index=True)
+    events = events[events.case.isin(wanted)]
     events.to_csv(fig_dir / f"shedding_events_{label}_{variant}.csv", index=False)
-    cases = [c for c in dict.fromkeys(runs.case) if c != BASE]
+    cases = [c for c in dict.fromkeys(runs.case) if c in wanted]
+    if not cases:
+        print(f"none of the cases {wanted} is solved yet for {variant}")
+        return
     max_peak = float(events.peak_MW.max()) if len(events) else 1.0   # same MW axis everywhere
     for hours in durations:
         # x-axis and share axis shared by all cases of this outage duration

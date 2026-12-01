@@ -8,12 +8,14 @@
 #     bash scripts/run_duration_plots.sh --dry-run       print the commands only
 # Steps (in this order):
 #   table        plot_shedding_table.py       3-month outages, cases x weather years, per variant
-#   spread       plot_duration_spread.py      per variant, all weather years
+#   spread       plot_duration_spread.py      per variant, all weather years; + reference vs all 3 out
 #   comparison   plot_duration_comparison.py  2025 vs 2035 vs 2035 + V2G
-#   boxes        plot_duration_boxes.py       2025, every case, duration and weather year
-#   events       plot_shedding_events.py      2025, 30- and 90-day outages, per case
+#   boxes        plot_duration_boxes.py       2025, every case, duration and weather year; + reference vs all 3 out
+#   events       plot_shedding_events.py      2025, worst case only: all 3 cables out, 90 days
 #   compensation plot_compensation.py         2025, compensation + heat shift per year/duration
 #   spare        plot_spare_capacity.py       2025, all 3 cables out for 90 days, per year
+#   setter       plot_price_setter.py         2025, 30/90 days, per year: price-setter on DK2's
+#                                             AC and LV bus (8 cases); + no outage vs all 3 out
 #   sector       plot_sector_fuel_heatmap.py  fuel campaign, every variant, 2013-2014
 #   dispatch     plot_outage_dispatch.py      base cases (all variants, 2013-2014): all four
 #                                             figures; 2025 2013-2014 outage cases: dispatch
@@ -33,14 +35,14 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(table spread comparison boxes events compensation spare sector dispatch)
+ALL_STEPS=(table spread comparison boxes events compensation spare setter sector dispatch)
 
 dry_run=false
 steps=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) if [[ " ${ALL_STEPS[*]} " == *" $arg "* ]]; then steps+=("$arg");
        else echo "Unknown step: $arg (steps: ${ALL_STEPS[*]})" >&2; exit 2; fi ;;
   esac
@@ -74,6 +76,7 @@ for step in "${steps[@]}"; do
     events)       run events "$PY" scripts/plot_shedding_events.py "${IC[@]}" ;;
     compensation) run compensation "$PY" scripts/plot_compensation.py "${IC[@]}" ;;
     spare)        run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" ;;
+    setter)       run setter "$PY" scripts/plot_price_setter.py "${IC[@]}" ;;
     sector)
       for v in $variants; do
         run sector "$PY" scripts/plot_sector_fuel_heatmap.py "${FUEL[@]}" --variant "$v" --year "$DISPATCH_YEAR"

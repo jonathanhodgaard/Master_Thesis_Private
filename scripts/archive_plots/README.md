@@ -10,3 +10,5 @@ The current plots and how to run them are in `run_duration_plots.sh` (repository
 `run_duration_plots.sbatch`). Shared helpers moved to `scripts/disruption_plot_helpers.py`;
 the compensation, heat-shift and shedding-events plots of `plot_disruption_spread.py` live
 on in `scripts/plot_compensation.py` and `scripts/plot_shedding_events.py`.
+`plot_price_setter.py` was moved back to `scripts/` (step `setter`), split into AC and
+low-voltage figures.
