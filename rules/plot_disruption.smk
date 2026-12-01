@@ -1,6 +1,8 @@
 # Detailed plots are opt-in. Campaign summaries share one metrics table.
 PLOTTING = DISRUPTION["plotting"]
-PLOT_TYPES = ["dispatch_year", "dispatch_zoom", "demand_shares", "production_shares"]
+# Demand/production shares only for the no-outage baselines; outage cases get dispatch only.
+PLOT_TYPES = (["dispatch_year", "dispatch_zoom", "demand_shares", "production_shares"]
+              if DISRUPTION["campaign"] == "baseline" else ["dispatch_year", "dispatch_zoom"])
 PLOT_KINDS = ["power", "heat"]
 
 

@@ -1,15 +1,16 @@
-# Legacy saved-experiment plotting; for the current campaign use rules/plot_disruption.smk
-# and scripts/summarise_disruptions.py. Historical configuration versions remain in Git.
 # SPDX-License-Identifier: MIT
 """Spare electricity capacity in DK2: how close is each hour to load shedding?
 
-Standalone (not part of the Snakemake workflow). For every solved case and weather year,
-two figures (electricity only, MW of electricity that could be added in DK2):
+Standalone (not part of the Snakemake workflow). The worst case only: network variant
+disruption.default_variant (2025), all three interconnectors out for 3 months
+(plotting.spare_capacity.case / .duration_hours, default se_de_dk1 / 2160 h), every
+weather year. One figure per weather year (electricity only, MW of electricity that
+could be added in DK2):
 
-  _winter  hourly, 1 November - 31 March (covers all outage windows)
-  _zoom    hourly, 14 days around the worst shedding hour (without shedding: around the
-           tightest hour of Dec-Feb)
-The hourly CSV covers the full year.
+  _zoom    hourly, the 14 days inside that year's 90-day event window with the most DK2
+           load shedding (without shedding: the 14 days with the least firm local spare
+           capacity in the event)
+The hourly CSV covers the same 14 days.
 
 Stacked areas, bottom up:
   local plants   capacity x availability - production, electricity output
@@ -31,14 +32,13 @@ Below 0: load shedding (MW, hatched).
 Upper bounds: fuel limits (biomass allowance, waste arrivals), CHP heat coupling, ramping and whether a
 neighbour actually has power to export are ignored. The cable losses are not deducted.
 
-Reads every {output_directory}/{weather_year}/{case}/network_solved.nc that exists.
-Run from the repository root (config files merged in order, as plot_disruption_spread.py)::
+Reads the event windows (event_windows.csv) and the case's network_solved.nc per weather
+year. Run from the repository root, config files merged in order (common file first)::
 
-    pixi run python scripts/plot_spare_capacity.py [config.yaml ...]
-    pixi run python scripts/plot_spare_capacity.py config/config.interconnector_disruption.yaml config/config.interconnector_disruption_2035_w_V2G.yaml
+    python scripts/plot_spare_capacity.py config/config.disruption_common.yaml config/config.interconnector_disruption.yaml
 
-Output: {output_directory}/{weather_year}/{case}/plots/spare_capacity/
-    spare_capacity_<label>_<case>_<weather_year>_{winter,zoom}.png and _hourly.csv
+Output: {output_root}/interconnector/plots/spare_capacity/
+    spare_capacity_<label>_<variant>_<case>_<weather_year>_zoom.png and _hourly.csv
 """
 import re
 import sys
@@ -57,10 +57,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.outage_helpers import (  # noqa: E402
     INTERCONNECTOR_NAMES, POWER_RULES, build_colors, missing_demand, region_balance,
 )
-from scripts.plot_disruption_spread import CONFIG, load_config  # noqa: E402
+from scripts.disruption_plot_helpers import (  # noqa: E402
+    CONFIGS, event_cells, load_config, worst_window,
+)
 
 MODEL_START_YEAR = 2013          # snapshots are always July 2013 - June 2014
-WINTER = ("2013-11-01", "2014-03-31 23:00")   # model calendar, both ends included
+DEFAULT_CASE, DEFAULT_HOURS = "se_de_dk1", 2160
 LV_LABEL = "Low-voltage conversion headroom"
 LV_COLOR = "#0b3c8c"   # dark blue: apart from wind (light blue, hatched) and shedding (red)
 SHED_COLOR, SHED_EDGE = "#dd2e23", "#8b1a14"
@@ -181,15 +183,14 @@ def firm_local(spare):
     return spare[[c for c in spare if c in FIRM_ORDER + STORAGE_ORDER]].sum(axis=1)
 
 
-def zoom_window(spare, shed, days=14):
-    if shed.max() > 0:
-        centre = shed.idxmax()
-    else:
-        winter = firm_local(spare).loc["2013-12-01":"2014-02-28"]
-        centre = winter.idxmin() if len(winter) else firm_local(spare).idxmin()
-    start = max((centre - pd.Timedelta(days=days // 2)).normalize(), spare.index[0])
-    start = min(start, spare.index[-1].normalize() - pd.Timedelta(days=days - 1))
-    return start, start + pd.Timedelta(days=days) - pd.Timedelta(hours=1)
+def zoom_window(spare, shed, start, end, days=14):
+    """[first hour, last hour] of the `days` days inside the event [start, end) with the
+    most load shedding; without shedding the days with the least firm local spare
+    capacity (helpers.worst_window, fallback = minus the firm spare capacity)."""
+    tight = -firm_local(spare)
+    tight = tight - tight.min()   # >= 0, largest where the least firm capacity is spare
+    begin, stop = worst_window(shed, start, end, fallback=tight, days=days)
+    return begin, stop - pd.Timedelta(hours=1)
 
 
 def draw(ax, spare, lv, shed, colors, steps, lv_lw=1.8):
@@ -227,25 +228,7 @@ def shifted(obj, offset):
     return out
 
 
-def plot_winter(spare, lv, shed, colors, offset, spans):
-    sl = slice(*WINTER)
-    s, l, h = (shifted(o.loc[sl], offset) for o in (spare, lv, shed))
-    fig, ax = plt.subplots(figsize=(14, 5.5), constrained_layout=True)
-    for start, end in spans:
-        ax.axvspan(start + pd.DateOffset(years=offset), end + pd.DateOffset(years=offset),
-                   color="#bdbdbd", alpha=0.18, lw=0, zorder=0)
-    draw(ax, s, l, h, colors, steps=False, lv_lw=0.8)
-    ax.set_xlim(s.index[0], s.index[-1])
-    loc = mdates.MonthLocator()
-    ax.xaxis.set_major_locator(loc)
-    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
-    ax.text(0.995, 0.98, "hourly\nshaded: outage period" if spans else "hourly",
-            transform=ax.transAxes,
-            ha="right", va="top", fontsize=8, color="#4d4d4d")
-    return fig
-
-
-def plot_zoom(spare, lv, shed, colors, offset, window):
+def plot_zoom(spare, lv, shed, colors, offset, window, note="hourly"):
     sl = slice(*window)
     s, l, h = (shifted(o.loc[sl], offset) for o in (spare, lv, shed))
     fig, ax = plt.subplots(figsize=(14, 5.5), constrained_layout=True)
@@ -254,44 +237,50 @@ def plot_zoom(spare, lv, shed, colors, offset, window):
     loc = mdates.DayLocator()
     ax.xaxis.set_major_locator(loc)
     ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
-    ax.text(0.995, 0.98, "hourly", transform=ax.transAxes, ha="right", va="top",
-            fontsize=8, color="#4d4d4d")
+    ax.text(1.0, 1.01, note, transform=ax.transAxes, ha="right", va="bottom",
+            fontsize=8, color="#4d4d4d")   # above the axes: clear of the lines
     return fig
 
 
-def outage_spans(cases_cfg, case):
-    return [(pd.Timestamp(o["start"]), pd.Timestamp(o["end"]))
-            for o in ((cases_cfg.get(case) or {}).get("interconnector_outages") or [])]
-
-
 def main(*config_paths):
-    cfg = load_config(config_paths or [CONFIG])["disruption"]
+    cfg = load_config(config_paths or CONFIGS)["disruption"]
+    if cfg["campaign"] != "interconnector":
+        raise ValueError("Load config.interconnector_disruption.yaml after the common config.")
     opts = cfg.get("plotting", {})
     region, label = opts.get("region", "DK0 0AC"), opts.get("region_label", "DK2")
-    out_dir = Path(cfg["output_directory"])
-    for year in cfg["weather_years"]:
+    sc = opts.get("spare_capacity") or {}
+    case, hours = sc.get("case", DEFAULT_CASE), int(sc.get("duration_hours", DEFAULT_HOURS))
+    variant = str(cfg["default_variant"])
+    d = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "spare_capacity"
+    d.mkdir(parents=True, exist_ok=True)
+    for cell in event_cells(cfg):
+        if cell["variant"] != variant or cell["hours"] != hours:
+            continue
+        year, path = cell["year"], cell["paths"].get(case)
+        if path is None:
+            raise ValueError(f"Unknown case {case!r} for {hours} h outages.")
+        if not path.exists():
+            print(f"not solved yet: {path}")
+            continue
         offset = int(year[:4]) - MODEL_START_YEAR
-        for case in cfg["cases"]:
-            path = out_dir / year / case / "network_solved.nc"
-            if not path.exists():
-                continue
-            print(f"loading {path}")
-            n = pypsa.Network(path)
-            colors = build_colors(n)
-            spare, lv, shed = spare_capacity(n, region)
-            d = out_dir / year / case / "plots" / "spare_capacity"
-            d.mkdir(parents=True, exist_ok=True)
-            stem = d / f"spare_capacity_{label}_{case}_{year}"
-            pd.concat([spare, lv, shed.rename("Load shedding")], axis=1).round(1) \
-                .to_csv(f"{stem}_hourly.csv", index_label="model_snapshot")
-            fig = plot_winter(spare, lv, shed, colors, offset, outage_spans(cfg["cases"], case))
-            fig.savefig(f"{stem}_winter.png", dpi=200, bbox_inches="tight")
-            plt.close(fig)
-            window = zoom_window(spare, shed)
-            fig = plot_zoom(spare, lv, shed, colors, offset, window)
-            fig.savefig(f"{stem}_zoom.png", dpi=200, bbox_inches="tight")
-            plt.close(fig)
-            print(f"wrote {stem}_{{winter,zoom}}.png, zoom {window[0]:%Y-%m-%d} (model date)")
+        print(f"loading {path}")
+        n = pypsa.Network(path)
+        colors = build_colors(n)
+        spare, lv, shed = spare_capacity(n, region)
+        window = zoom_window(spare, shed, cell["start"], cell["end"])
+        stem = d / f"spare_capacity_{label}_{variant}_{case}_{hours}h_{year}"
+        sl = slice(*window)
+        pd.concat([spare.loc[sl], lv.loc[sl], shed.loc[sl].rename("Load shedding")], axis=1) \
+            .round(1).to_csv(f"{stem}_hourly.csv", index_label="model_snapshot")
+        shift = pd.DateOffset(years=offset)
+        note = (f"hourly, worst 14 days of the {hours // 24}-day outage "
+                f"({cell['start'] + shift:%d %b %Y} – "
+                f"{cell['end'] - pd.Timedelta(hours=1) + shift:%d %b %Y})\n"
+                f"load shedding in these 14 days: {shed.loc[sl].sum():,.0f} MWh")
+        fig = plot_zoom(spare, lv, shed, colors, offset, window, note)
+        fig.savefig(f"{stem}_zoom.png", dpi=200, bbox_inches="tight")
+        plt.close(fig)
+        print(f"wrote {stem}_zoom.png, zoom {window[0]:%Y-%m-%d} (model date)")
 
 
 if __name__ == "__main__":

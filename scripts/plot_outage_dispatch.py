@@ -3,16 +3,23 @@
 
 Made from base_network_dispatch.ipynb. For electricity ("power") and heat, each as its
 own figure:
-  - dispatch_year:  daily-mean dispatch over the whole run (supply above 0, use below 0)
-  - dispatch_zoom:  hourly dispatch in short windows (summer vs. winter)
+  - dispatch_year:  daily-mean dispatch over the whole run (supply above 0, use below 0);
+                    the disruption event (n.meta["disruption_event"]) is shaded
+  - dispatch_zoom:  hourly dispatch over 14 days: the 14 days inside the event with the
+                    most DK2 electricity load shedding (an event shorter than 14 days is
+                    centred in the window; without shedding: the 14 days with the highest
+                    DK2 electricity price). A run without an event (the no-outage
+                    baseline) uses the whole year. Power and heat use the same window.
   - demand_shares:  share of the annual demand covered by each source + net imports
   - production_shares: share of the annual local production by source (no imports)
+Only the requested figures are drawn: the duration workflow asks for all four for the
+no-outage baselines and for dispatch_year + dispatch_zoom for the outage cases.
 
 Figures have no titles: the file name says what they show. Each figure is written as PNG.
 Run by rules/plot_disruption.smk, or by hand (file names then use the network's
-folder name as the case)::
+folder name as the case; optional plot names limit the figures)::
 
-    python scripts/plot_outage_dispatch.py results/disruptions/network_solved.nc out_dir
+    python scripts/plot_outage_dispatch.py results/.../network_solved.nc out_dir [dispatch_year dispatch_zoom ...]
 """
 import logging
 import re
@@ -34,6 +41,7 @@ from scripts.outage_helpers import (  # noqa: E402
     FALLBACK_COLORS, IC_COLORS, NON_SOURCE_GROUPS, SUPPLY_ORDER, USE_ORDER,
     build_colors, interconnector_groups, is_interconnector, region_balance,
 )
+from scripts.disruption_plot_helpers import worst_window  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +51,9 @@ DEFAULTS = {
     "region": "DK0 0AC",
     "region_label": "DK2",
     "shed_noise_mw": 0.1,
-    "zoom_windows": {"Summer": ["2013-07-08", "2013-07-21"], "Winter": ["2014-01-13", "2014-01-26"]},
+    "zoom_days": 14,
 }
+EVENT_SHADE = "#bdbdbd"
 NET_IMPORT_COLOR = "#546e7a"
 SHED_EDGE = "#7f0000"
 
@@ -161,8 +170,13 @@ def shift_years(bal, offset):
     return out
 
 
-def plot_year(bal, label, kind, colors, resample="D"):
+def plot_year(bal, label, kind, colors, resample="D", event=None):
+    # event: (start, end) to shade, already on the plotted (shifted) calendar
     fig, ax = plt.subplots(figsize=(14, 4.8), constrained_layout=True)
+    if event is not None:
+        ax.axvspan(event[0], event[1], color=EVENT_SHADE, alpha=0.3, lw=0, zorder=0)
+        ax.text(event[0], 1.0, " event", transform=ax.get_xaxis_transform(), ha="left",
+                va="bottom", fontsize=8, color="#4d4d4d")
     supply, use = plot_balance(ax, bal, colors, resample, note_loc="lower right")
     ax.set_ylabel("GW (daily mean)" if resample == "D" else f"GW ({resample} mean)")
     ax.set_xlim(bal.index[0], bal.index[-1])
@@ -186,18 +200,17 @@ def zoom_windows(index, windows):
     return out
 
 
-def worst_event_window(shed, index, days=14):
-    # Window of `days` days around the hour with the highest load shedding
-    # (7 days before, the rest after), kept inside the snapshots. None without shedding.
-    if shed.max() <= 0:
-        return None
-    peak = shed.idxmax()
-    start = (peak - pd.Timedelta(days=days // 2)).normalize()
-    start = max(start, index[0].normalize())
-    start = min(start, (index[-1] - pd.Timedelta(days=days - 1)).normalize())
-    end = start + pd.Timedelta(days=days - 1)
-    logger.info(f"worst shedding hour {peak} ({shed.max():.0f} MW): winter zoom {start:%Y-%m-%d} ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“ {end:%Y-%m-%d}")
-    return f"{start:%Y-%m-%d}", f"{end:%Y-%m-%d}"
+def zoom_window(n, shed, region, event, days=14):
+    """-> {panel name: (start, end)} for dispatch_zoom: the `days` days inside the event
+    with the most load shedding (helpers.worst_window; fallback: highest DK2 price);
+    without an event the whole year is searched."""
+    price = n.buses_t.marginal_price.get(region)
+    start, end = (event["start"], event["end"]) if event else (None, None)
+    begin, stop = worst_window(shed, start, end, fallback=price, days=days)
+    where = "event" if event else "year"
+    logger.info(f"zoom: {days} days {begin} to {stop} (worst of the {where}; "
+                f"shedding in window {shed[(shed.index >= begin) & (shed.index < stop)].sum():,.0f} MWh)")
+    return {f"Worst {days} days of the {where}": (str(begin), str(stop))}
 
 
 def plot_zoom(bal, label, kind, colors, windows):
@@ -345,41 +358,41 @@ def save(fig, png):
     plt.close(fig)
 
 
-def output_paths(out_dir, label, case):
+def output_paths(out_dir, label, case, plots=PLOTS):
     return {(plot, kind): Path(out_dir) / plot / f"{plot}_{label}_{case}_{kind}.png"
-            for plot in PLOTS for kind in KINDS}
+            for plot in plots for kind in KINDS}
 
 
 def main(network, outputs, options):
+    """outputs: {(plot, kind): png}; only the plots named there are drawn."""
     region, label = options["region"], options["region_label"]
     n = pypsa.Network(network)
     colors = build_colors(n)
     event = n.meta.get("disruption_event")
-    requested = options.get("zoom_windows", {})
-    if event:
-        requested = {"Selected event": [event["start"], event["end"]]}
-    if not requested:
-        requested = {"First week": [str(n.snapshots[0]), str(n.snapshots[min(168, len(n.snapshots)-1)])]}
-    windows = zoom_windows(n.snapshots, requested)
     offset = weather_year_offset(network, n.snapshots)
     logger.info(f"x-axis years shifted by {offset} (weather year labels)")
     bals = {kind: region_balance(n, region, kind, options["shed_noise_mw"]) for kind in KINDS}
-    # winter zoom: around the worst electricity shedding hour of this case (same window for
-    # power and heat); without shedding the configured winter window stays
-    shed = bals["power"].get("Load shedding", pd.Series(0.0, index=n.snapshots))
-    worst = worst_event_window(shed, n.snapshots)
-    if worst and not event:
-        windows = {k: v for k, v in windows.items() if k != "Winter"}
-        windows["Winter"] = worst
+    plots = {plot for plot, _ in outputs}
+    windows, span = None, None
+    if "dispatch_zoom" in plots:   # same window for power and heat
+        shed = bals["power"].get("Load shedding", pd.Series(0.0, index=n.snapshots))
+        windows = zoom_window(n, shed, region, event, int(options.get("zoom_days", 14)))
+    if event:
+        span = tuple(pd.Timestamp(event[k]) + pd.DateOffset(years=offset) for k in ("start", "end"))
     for kind in KINDS:
         bal = bals[kind]
         residual = bal.sum(axis=1).abs().max()
         logger.info(f"[{kind}] max hourly balance residual: {residual:.3f} MW")
-        save(plot_year(shift_years(bal, offset), label, kind, colors),
-             outputs[("dispatch_year", kind)])
-        save(plot_zoom(bal, label, kind, colors, windows), outputs[("dispatch_zoom", kind)])
-        save(plot_shares(bal, label, kind, colors), outputs[("demand_shares", kind)])
-        save(plot_production(bal, label, kind, colors), outputs[("production_shares", kind)])
+        drawers = {
+            "dispatch_year": lambda: plot_year(shift_years(bal, offset), label, kind, colors,
+                                               event=span),
+            "dispatch_zoom": lambda: plot_zoom(bal, label, kind, colors, windows),
+            "demand_shares": lambda: plot_shares(bal, label, kind, colors),
+            "production_shares": lambda: plot_production(bal, label, kind, colors),
+        }
+        for plot in PLOTS:
+            if (plot, kind) in outputs:
+                save(drawers[plot](), outputs[(plot, kind)])
 
 
 if __name__ == "__main__":
@@ -387,11 +400,13 @@ if __name__ == "__main__":
         logging.basicConfig(filename=snakemake.log[0], encoding="utf-8", level=logging.INFO,
                             format="%(asctime)s %(levelname)s %(message)s")
         opts = {**DEFAULTS, **snakemake.params.plotting}
-        outs = {(plot, kind): snakemake.output[f"{plot}_{kind}"] for plot in PLOTS for kind in KINDS}
+        outs = {(plot, kind): snakemake.output[f"{plot}_{kind}"] for plot in PLOTS for kind in KINDS
+                if f"{plot}_{kind}" in snakemake.output.keys()}
         main(snakemake.input.network, outs, opts)
     else:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-        if len(sys.argv) != 3:
+        if len(sys.argv) < 3 or any(p not in PLOTS for p in sys.argv[3:]):
             sys.exit(__doc__)
-        main(sys.argv[1], output_paths(sys.argv[2], DEFAULTS["region_label"], Path(sys.argv[1]).parent.name),
+        main(sys.argv[1], output_paths(sys.argv[2], DEFAULTS["region_label"],
+                                       Path(sys.argv[1]).parent.name, sys.argv[3:] or PLOTS),
              DEFAULTS)
