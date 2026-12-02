@@ -16,6 +16,8 @@
 #   spare        plot_spare_capacity.py       2025, all 3 cables out for 90 days, per year
 #   setter       plot_price_setter.py         2025, 30/90 days, per year: price-setter on DK2's
 #                                             AC and LV bus (8 cases); + no outage vs all 3 out
+#   profit       plot_generator_profit.py     2025, 30/90 days, per year: change in profit per
+#                                             MW per technology and case (heatmap)
 #   sector       plot_sector_fuel_heatmap.py  fuel campaign, every variant, 2013-2014
 #   dispatch     plot_outage_dispatch.py      base cases (all variants, 2013-2014): all four
 #                                             figures; 2025 2013-2014 outage cases: dispatch
@@ -35,14 +37,14 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(table spread comparison boxes events compensation spare setter sector dispatch)
+ALL_STEPS=(table spread comparison boxes events compensation spare setter profit sector dispatch)
 
 dry_run=false
 steps=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) if [[ " ${ALL_STEPS[*]} " == *" $arg "* ]]; then steps+=("$arg");
        else echo "Unknown step: $arg (steps: ${ALL_STEPS[*]})" >&2; exit 2; fi ;;
   esac
@@ -77,6 +79,7 @@ for step in "${steps[@]}"; do
     compensation) run compensation "$PY" scripts/plot_compensation.py "${IC[@]}" ;;
     spare)        run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" ;;
     setter)       run setter "$PY" scripts/plot_price_setter.py "${IC[@]}" ;;
+    profit)       run profit "$PY" scripts/plot_generator_profit.py "${IC[@]}" ;;
     sector)
       for v in $variants; do
         run sector "$PY" scripts/plot_sector_fuel_heatmap.py "${FUEL[@]}" --variant "$v" --year "$DISPATCH_YEAR"
