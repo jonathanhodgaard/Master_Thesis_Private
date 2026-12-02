@@ -4,6 +4,8 @@ cut plants no longer deliver, per fuel case and event duration.
 
 The fuel-campaign version of the compensation plot in plot_compensation.py. Standalone
 (not part of the Snakemake workflow), network variant disruption.default_variant (2025).
+Event durations: plotting.fuel_compensation.duration_hours (default [2160] = 90 days
+only; networks of other durations are not read).
 Two figures per weather year and event duration, one column per fuel case (oil, gas,
 biomass x capacity cut), each compared with the same weather year's no-disruption run
 over the SAME event hours:
@@ -64,6 +66,7 @@ KINDS = {
                       "district heat"),
 }
 GROUP_GAP = 0.6
+DEFAULT_HOURS = [2160]   # 90-day events only (plotting.fuel_compensation.duration_hours)
 ENERGY_COLS = ["path", "network_mtime", "window_start", "window_end", "kind", "column",
                "group", "cut", "net_GWh", "pos_GWh", "neg_GWh", "color"]
 
@@ -102,7 +105,7 @@ def component_rows(n, region, noise, windows):
     return pd.concat(out, ignore_index=True)
 
 
-def collect(cfg, variant, region, noise, cache_csv):
+def collect(cfg, variant, durations, region, noise, cache_csv):
     """-> long table: weather_year, duration_hours, case + the component columns.
     Every network is loaded once; the baseline gets one window per duration."""
     cache = (pd.read_csv(cache_csv, dtype={"network_mtime": "int64", "color": str},
@@ -113,7 +116,7 @@ def collect(cfg, variant, region, noise, cache_csv):
         cache["cut"] = cache.cut.astype(str).eq("True")
     requests = {}   # path -> {"key", "uses": [(year, hours, case, start, end)]}
     for cell in event_cells(cfg):
-        if cell["variant"] != variant:
+        if cell["variant"] != variant or cell["hours"] not in durations:
             continue
         for case, path in cell["paths"].items():
             if not path.exists():
@@ -325,7 +328,9 @@ def main(*config_paths):
     fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "compensation"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
-    energy = collect(cfg, variant, region, noise,
+    durations = {int(h) for h in (opts.get("fuel_compensation") or {})
+                 .get("duration_hours", DEFAULT_HOURS)}
+    energy = collect(cfg, variant, durations, region, noise,
                      fig_dir / f"component_energy_{label}_{variant}.csv")
     if energy.empty:
         print(f"nothing solved yet for {variant}")

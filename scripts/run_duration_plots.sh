@@ -22,7 +22,7 @@
 #   fueltable    plot_fuel_shedding_table.py  fuel campaign, fuel cases x durations, per
 #                                             variant and weather year: electricity and
 #                                             district heat shedding over the whole year
-#   fuelcomp     plot_fuel_compensation.py    fuel campaign, 2025, per year/duration: what
+#   fuelcomp     plot_fuel_compensation.py    fuel campaign, 2025, 90 days, per year: what
 #                                             covers the cut plants' lost electricity and
 #                                             district heat (9 fuel cases)
 #   dispatch     plot_outage_dispatch.py      base cases (all variants, 2013-2014): all four
