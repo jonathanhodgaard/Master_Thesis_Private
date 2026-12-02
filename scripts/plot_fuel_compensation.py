@@ -20,6 +20,12 @@ over the SAME event hours:
   above 0 covers it: imports per cable, other local plants turned up, own use turned down
            (cross-hatched, e.g. power-to-heat), storage, load shedding (red, hatched)
   below 0 makes it larger (e.g. more power-to-heat to replace lost district heat)
+Next to each compensation figure, a shift figure in GWh (power_shift for electricity,
+heat_shift for district heat): the change of every technology vs the no-disruption run
+over the event window, in its own direction (above 0 turned up, below 0 turned down; the
+cut plants show as turned down, own use cross-hatched). No 100 % basis, so every fuel
+case gets a column, also oil.
+
 Columns only when the lost output is at least 100 GWh x (event hours / 2160), as in the
 interconnector plot; smaller losses (e.g. oil, which DK2 hardly burns for power or
 district heat) get a note with their GWh instead.
@@ -32,7 +38,10 @@ merged in order (common file first)::
 
 Output: {output_root}/fuel/plots/compensation/
     fuel_compensation_<label>_<kind>_<variant>_<year>_<hours>h.png
-    fuel_compensation_<label>_<variant>.csv          plotted values
+    fuel_power_shift_<label>_<variant>_<year>_<hours>h.png   electricity, GWh
+    fuel_heat_shift_<label>_<variant>_<year>_<hours>h.png    district heat, GWh
+    fuel_compensation_<label>_<variant>.csv          plotted values (compensation)
+    fuel_shift_<label>_<variant>.csv                 plotted values (shift figures)
     component_energy_<label>_<variant>.csv           cache
 """
 import sys
@@ -316,6 +325,140 @@ def comp_plot(results, cases, labels, solved, span, noun, min_gwh, min_share=1.0
     return fig
 
 
+USE_ONLY = ["Electricity demand", "Heat demand", "Power-to-heat", "EV charging"]
+SMALL = "Small changes (merged)"
+
+
+def shift(e, case):
+    """Change per technology vs the no-disruption run over the window (GWh, case minus
+    baseline), each in its own direction: + = turned up, - = turned down.
+      producers, storage, load shedding   change of net output into the buses
+      Import: <cable>                     change of net import
+      own use (demand, power-to-heat, EV charging; hatched)   change of use
+    The cut plants are in their own group (e.g. Biomass CHP turned down).
+    Returns (Series name -> GWh, {name: (color, use group)}) or None."""
+    c, b = e[e.case == case], e[e.case == BASE]
+    if b.empty or c.empty:
+        return None
+    num = ["net_GWh", "neg_GWh"]
+    case_, base = c.set_index("column"), b.set_index("column")
+    cols = case_.index.union(base.index)
+    d = case_[num].reindex(cols).fillna(0.0) - base[num].reindex(cols).fillna(0.0)
+    group = case_.group.combine_first(base.group)
+    color = case_.color.combine_first(base.color)
+    out, style = {}, {}
+    for g, part in d.groupby(group):
+        use = g in USE_ONLY
+        name = f"Import: {g}" if is_interconnector(g) else g
+        out[name] = float(part.neg_GWh.sum() if use else part.net_GWh.sum())
+        col = color[group == g]
+        col = col[col.astype(str).str.startswith("#")]
+        style[name] = (("#dd2e23", False) if g == SHED else
+                       (col.iloc[0] if len(col) else "#a6a6a6", use))
+    return pd.Series(out, dtype=float), style
+
+
+def shift_order(names):
+    def rank(name):
+        g = "<interconnectors>" if name.startswith("Import: ") else name
+        if name == SHED:
+            return (3, 0, name)
+        if name in USE_ONLY:
+            return (1, USE_ONLY.index(name), name)
+        if name == SMALL:
+            return (2, 0, name)
+        return (0, SUPPLY_ORDER.index(g) if g in SUPPLY_ORDER else len(SUPPLY_ORDER), name)
+    return sorted(names, key=rank)
+
+
+def shift_plot(results, cases, labels, solved, span, what, min_frac=0.01, min_inside=0.05):
+    """One column per fuel case: change per technology (GWh, case minus same-year
+    no-disruption run over the event window `span`), above 0 turned up, below 0 turned
+    down. Cross-hatched = own use (a use turned up is MORE demand). Changes below
+    min_frac of the largest column are merged."""
+    res = {c: r for c, r in results.items() if r}
+    scale = max([1e-3] + [max(r[0][r[0] > 0].sum(), -r[0][r[0] < 0].sum())
+                          for r in res.values()])
+    digits = 0 if scale >= 20 else 1 if scale >= 2 else 2
+    keep = {g for r in res.values() for g, v in r[0].items()
+            if abs(v) >= min_frac * scale or (g == SHED and v > 0)}
+    style = {g: st for r in res.values() for g, st in r[1].items()}
+    style[SMALL] = ("#e0e0e0", False)
+    merged = {}
+    for c, (s, _) in res.items():
+        small = s[~s.index.isin(keep)]
+        merged[c] = pd.concat([s[s.index.isin(keep)],
+                               pd.Series({SMALL: small.sum()})
+                               if len(small) and abs(small.sum()) >= 0.005 * scale
+                               else pd.Series(dtype=float)])
+    order = shift_order({g for s in merged.values() for g in s.index})
+
+    pos = x_positions(cases)
+    fig, ax = plt.subplots(figsize=(12.5, 6.2), constrained_layout=True)
+    tops, bottoms, notes = [0.0], [0.0], []
+    for case in cases:
+        x = pos[case]
+        if case not in solved or case not in merged:
+            notes.append((x, "not solved"))
+            continue
+        s = merged[case]
+        if s.abs().max() < 0.005 * scale:
+            notes.append((x, "no change"))
+            continue
+        up, down = 0.0, 0.0
+        for g in order:
+            v = float(s.get(g, 0.0))
+            if v == 0:
+                continue
+            colr, use = style[g]
+            bottom = up if v > 0 else down + v
+            ax.bar(x, abs(v), bottom=bottom, width=0.7, color=colr, lw=0.8,
+                   edgecolor="#7f0000" if g == SHED else "white",
+                   hatch="////" if g == SHED else ("xx" if use else None), label=g)
+            if abs(v) >= min_inside * scale:
+                ax.text(x, bottom + abs(v) / 2, f"{v:+,.{digits}f}", ha="center",
+                        va="center", fontsize=8,
+                        color=_text_color(colr if colr.startswith("#") else "#9e9e9e"))
+            if v > 0:
+                up += v
+            else:
+                down += v
+        shed = float(s.get(SHED, 0.0))
+        if shed > 0:
+            ax.text(x, up + 0.02 * scale, f"shed\n{shed:+,.{digits}f} GWh", ha="center",
+                    va="bottom", fontsize=7.5)
+        tops.append(up)
+        bottoms.append(down)
+
+    lo, hi = min(bottoms), max(tops)
+    height = max(hi - lo, scale * 0.1) if hi > lo else 1.0
+    ax.set_ylim(lo - 0.08 * height if lo < 0 else 0, hi + 0.2 * height)
+    for x, text in notes:
+        ax.text(x, sum(ax.get_ylim()) / 2, text, ha="center", va="center", rotation=90,
+                fontsize=9, color="#8a8a8a")
+    xs = sorted(pos.values())
+    for a, b in zip(xs, xs[1:]):
+        if b - a > 1:
+            ax.axvline((a + b) / 2, color="#9e9e9e", lw=0.8, ls=":")
+    ax.axhline(0, color="#1a1a1a", lw=0.8)
+    ax.set_xticks([pos[c] for c in cases],
+                  [case_label(c, labels).replace(" -", "\n-") for c in cases], fontsize=8.5)
+    ax.set_xlim(min(xs) - 0.6, max(xs) + 0.6)
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.{digits}f}"))
+    ax.set_ylabel(f"change in {what} vs same-year no-disruption run\n"
+                  f"(GWh, {span}; above 0 turned up · below 0 turned down)")
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    handles = {lab: h for h, lab in zip(*ax.get_legend_handles_labels())}
+    shown = [g for g in reversed(order) if g in handles]
+    ax.legend([handles[g] for g in shown], shown, loc="upper left", bbox_to_anchor=(1.01, 1.0),
+              frameon=False, fontsize=8.5, title_fontsize=8,
+              title="each technology in its own direction\n"
+                    "cross-hatched = DK2's own use\n"
+                    "(a use above 0 = more demand)")
+    return fig
+
+
 def main(*config_paths):
     cfg = load_config(config_paths or CONFIGS)["disruption"]
     if cfg["campaign"] != "fuel":
@@ -337,7 +480,7 @@ def main(*config_paths):
         return
     windows = {(c["year"], c["hours"]): (c["start"], c["end"]) for c in event_cells(cfg)
                if c["variant"] == variant}
-    rows = []
+    rows, shift_rows = [], []
     for year in ordered_years(cfg):
         for hours in sorted(int(h) for h in energy.duration_hours.unique()):
             e = energy[(energy.weather_year == year) & (energy.duration_hours == hours)]
@@ -367,8 +510,26 @@ def main(*config_paths):
                 fig.savefig(png, dpi=200, bbox_inches="tight")
                 plt.close(fig)
                 print(f"wrote {png}")
+
+                # shift: what is turned up and down, in GWh (power_shift / heat_shift)
+                shifts = {c: shift(ek, c) for c in cases}
+                shift_rows += [{"weather_year": year, "duration_hours": hours, "kind": kind,
+                                "case": c, "technology": g, "GWh": v}
+                               for c, r in shifts.items() if r for g, v in r[0].items()]
+                fig = shift_plot(shifts, cases, labels, solved, span,
+                                 "electricity output and use" if kind == "electricity"
+                                 else "district heat output and use")
+                fig.suptitle(f"{title} in {label}: what is turned up and down during the fuel "
+                             f"cut ({variant}, weather {year})", fontsize=10)
+                name = "power_shift" if kind == "electricity" else "heat_shift"
+                png = fig_dir / f"fuel_{name}_{label}_{variant}_{year}_{hours}h.png"
+                fig.savefig(png, dpi=200, bbox_inches="tight")
+                plt.close(fig)
+                print(f"wrote {png}")
     pd.DataFrame(rows).round(3).to_csv(fig_dir / f"fuel_compensation_{label}_{variant}.csv",
                                        index=False)
+    pd.DataFrame(shift_rows).round(3).to_csv(fig_dir / f"fuel_shift_{label}_{variant}.csv",
+                                             index=False)
 
 
 if __name__ == "__main__":

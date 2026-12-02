@@ -24,7 +24,8 @@
 #                                             district heat shedding over the whole year
 #   fuelcomp     plot_fuel_compensation.py    fuel campaign, 2025, 90 days, per year: what
 #                                             covers the cut plants' lost electricity and
-#                                             district heat (9 fuel cases)
+#                                             district heat (9 fuel cases) + power_shift
+#                                             and heat_shift (GWh up/down per technology)
 #   fuelspare    plot_fuel_spare_capacity.py  fuel campaign, 2025, each fuel -100 % for 90
 #                                             days, per year: spare electricity and district
 #                                             heat capacity, same worst 14 days for all fuels
@@ -53,7 +54,7 @@ steps=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
-    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,39p' "$0"; exit 0 ;;
     *) if [[ " ${ALL_STEPS[*]} " == *" $arg "* ]]; then steps+=("$arg");
        else echo "Unknown step: $arg (steps: ${ALL_STEPS[*]})" >&2; exit 2; fi ;;
   esac

@@ -8,7 +8,10 @@ heatmap per event duration, for one network variant and one weather year.
               district heating   urban central heat bus (incl. industry heat on that bus)
               individual heat    rural + urban decentral heat, all household technologies
               industry           gas, solid biomass, naphtha and H2 for industry
-              transport          land transport oil, kerosene for aviation, shipping oil
+              transport          OIL-based transport only: land transport oil, kerosene
+                                 for aviation, shipping oil. No EVs (they have no
+                                 shedding generator and are always served) and no
+                                 shipping methanol (in 'other fuel demand')
               agriculture        agriculture machinery oil
               hydrogen processes H2 used by conversion processes
             Industry/agriculture electricity and heat stay in the electricity and heat rows:
@@ -57,13 +60,16 @@ from scripts.disruption_plot_helpers import BASE, duration_label, event_cells  #
 
 CONFIGS = ["config/config.disruption_common.yaml", "config/config.fuel_disruption.yaml"]
 
+# Transport row: oil-based transport only (no EVs, no shipping methanol)
+TRANSPORT = "Transport (oil only, no EVs)"
+
 # Row order of the heatmap (sectors without demand in the window are dropped).
 SECTORS = [
     "Electricity (all uses)",
     "District heating",
     "Individual heat",
     "Industry",
-    "Transport",
+    TRANSPORT,
     "Agriculture machinery",
     "Hydrogen processes",
     "Other fuel demand",
@@ -76,14 +82,16 @@ FUEL_SECTOR = {
     "industry methanol": "Industry",
     "H2": "Industry",        # H2 for industry Load on the H2 bus
     "NH3": "Industry",
-    "land transport oil": "Transport",
-    "kerosene for aviation": "Transport",
-    "shipping oil": "Transport",
-    "shipping methanol": "Transport",
+    "land transport oil": TRANSPORT,
+    "kerosene for aviation": TRANSPORT,
+    "shipping oil": TRANSPORT,
+    # shipping methanol (2030+) is not oil: it falls to "Other fuel demand"
     "agriculture machinery oil": "Agriculture machinery",
 }
 FUEL_ORDER = ["gas", "oil", "biomass"]
-CACHE_COLS = ["path", "network_mtime", "start", "end", "sector", "demand_MWh", "unserved_MWh"]
+CACHE_COLS = ["path", "network_mtime", "start", "end", "sector", "demand_MWh", "unserved_MWh",
+              "cache_version"]
+CACHE_VERSION = 3   # raise when sector energies change meaning (3: transport = oil only)
 
 # Sequential blue ramp, light -> dark; exact zero is drawn as the empty surface colour.
 CMAP = LinearSegmentedColormap.from_list(
@@ -154,7 +162,8 @@ def collect(cfg, variant, year, region, cache_csv):
 
     old = (pd.read_csv(cache_csv, dtype={"network_mtime": "int64"})
            if cache_csv.exists() else pd.DataFrame(columns=CACHE_COLS))
-    if not old.sector.isin(SECTORS).all():
+    if len(old) and ("cache_version" not in old or old.cache_version.ne(CACHE_VERSION).any()
+                     or not old.sector.isin(SECTORS).all()):
         print("sector grouping changed: rebuilding the cache")
         old = pd.DataFrame(columns=CACHE_COLS)
     old_keys = set(zip(old.path, old.network_mtime, old.start, old.end))
@@ -183,7 +192,8 @@ def collect(cfg, variant, year, region, cache_csv):
                     networks = {k: v for k, v in networks.items() if k == base}
                 networks[str(path)] = pypsa.Network(path)
             table = sector_energy(networks[str(path)], region, cell["start"], cell["end"])
-            fresh.append(table.assign(path=str(path), network_mtime=mtime, start=start, end=end))
+            fresh.append(table.assign(path=str(path), network_mtime=mtime, start=start, end=end,
+                                      cache_version=CACHE_VERSION))
     if old.empty:
         old = pd.DataFrame(columns=CACHE_COLS)
     # Series mask: an empty plain list would select zero COLUMNS instead of zero rows
