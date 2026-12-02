@@ -95,12 +95,12 @@ def plot_balance(ax, bal, colors, resample="D", min_mw=1.0, note_loc="upper righ
             continue
         draw = df
         if resample is None:
-            # Hourly values apply until the next hour, including one-hour events.
+            # Hourly values, drawn linear between the hours (smooth, not steps); the last
+            # hour is held to the window end so the area reaches the right edge.
             last = df.iloc[[-1]].copy()
             last.index = pd.DatetimeIndex([df.index[-1] + pd.Timedelta(hours=1)])
             draw = pd.concat([df, last])
-        kwargs = {"step": "post"} if resample is None else {}
-        polys = ax.stackplot(draw.index, draw.T.values, colors=[color[g] for g in draw], linewidth=0, **kwargs)
+        polys = ax.stackplot(draw.index, draw.T.values, colors=[color[g] for g in draw], linewidth=0)
         for g, poly in zip(df, polys):
             if g == "Load shedding":
                 poly.set_hatch("////")

@@ -22,6 +22,9 @@
 #   fueltable    plot_fuel_shedding_table.py  fuel campaign, fuel cases x durations, per
 #                                             variant and weather year: electricity and
 #                                             district heat shedding over the whole year
+#   fuelcomp     plot_fuel_compensation.py    fuel campaign, 2025, per year/duration: what
+#                                             covers the cut plants' lost electricity and
+#                                             district heat (9 fuel cases)
 #   dispatch     plot_outage_dispatch.py      base cases (all variants, 2013-2014): all four
 #                                             figures; 2025 2013-2014 outage cases: dispatch
 #                                             year + zoom; 2025 worst case (all 3 cables
@@ -40,14 +43,14 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(table spread comparison boxes events compensation spare setter profit sector fueltable dispatch)
+ALL_STEPS=(table spread comparison boxes events compensation spare setter profit sector fueltable fuelcomp dispatch)
 
 dry_run=false
 steps=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
     *) if [[ " ${ALL_STEPS[*]} " == *" $arg "* ]]; then steps+=("$arg");
        else echo "Unknown step: $arg (steps: ${ALL_STEPS[*]})" >&2; exit 2; fi ;;
   esac
@@ -88,6 +91,7 @@ for step in "${steps[@]}"; do
         run sector "$PY" scripts/plot_sector_fuel_heatmap.py "${FUEL[@]}" --variant "$v" --year "$DISPATCH_YEAR"
       done ;;
     fueltable)    run fueltable "$PY" scripts/plot_fuel_shedding_table.py "${FUEL[@]}" ;;
+    fuelcomp)     run fuelcomp "$PY" scripts/plot_fuel_compensation.py "${FUEL[@]}" ;;
     dispatch)
       for v in $variants; do   # no-outage base case: all four figures
         net="$root/base_cases/$v/$DISPATCH_YEAR/base_weather/network_solved.nc"
