@@ -120,7 +120,8 @@ def heat_spare(n, region, noise):
             add(heat_group(L.at[k, "carrier"]), p0[k] - L.at[k, "p_nom_opt"] * pmin[k])
 
     spare = pd.DataFrame(cols, index=n.snapshots)
-    spare = spare.loc[:, spare.max() > 1.0]   # drop groups that never have 1 MW spare
+    # drop groups that never have 1 MW spare; electric heat stays (0 = running flat out)
+    spare = spare.loc[:, (spare.max() > 1.0) | spare.columns.isin(HEAT_ELECTRIC)]
     shed = (n.generators_t.p.reindex(columns=shed_gens, fill_value=0.0).fillna(0.0)
             .clip(lower=0).sum(axis=1))
     return spare, shed.where(shed > noise, 0.0)

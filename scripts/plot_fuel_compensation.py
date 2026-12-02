@@ -240,8 +240,9 @@ def comp_plot(results, cases, labels, solved, span, noun, min_gwh, min_share=1.0
     res = {c: r for c, r in results.items() if r and r["lost"] >= min_gwh}
     digits = 0 if min_gwh >= 10 else 1 if min_gwh >= 1 else 2
     shares = {c: r["comp"] / r["lost"] * 100 for c, r in res.items()}
-    keep = {k for s in shares.values() for k, v in s.items()
-            if abs(v) >= min_share or (k == SHED and v > 0)}
+    keep = {k for s in shares.values() for k, v in s.items()   # electric heat: never merged
+            if abs(v) >= min_share or (k == SHED and v > 0)
+            or (k in HEAT_ELECTRIC and abs(v) >= 0.01)}
     style = {k: st for r in res.values() for k, st in r["style"].items()}
     style[OTHER] = ("#e0e0e0", False)
     merged = {}
@@ -325,6 +326,7 @@ def comp_plot(results, cases, labels, solved, span, noun, min_gwh, min_share=1.0
     return fig
 
 
+HEAT_ELECTRIC = ("Heat pumps", "Resistive heaters")   # always shown in heat figures
 USE_ONLY = ["Electricity demand", "Heat demand", "Power-to-heat", "EV charging"]
 SMALL = "Small changes (merged)"
 
@@ -380,8 +382,9 @@ def shift_plot(results, cases, labels, solved, span, what, min_frac=0.01, min_in
     scale = max([1e-3] + [max(r[0][r[0] > 0].sum(), -r[0][r[0] < 0].sum())
                           for r in res.values()])
     digits = 0 if scale >= 20 else 1 if scale >= 2 else 2
-    keep = {g for r in res.values() for g, v in r[0].items()
-            if abs(v) >= min_frac * scale or (g == SHED and v > 0)}
+    keep = {g for r in res.values() for g, v in r[0].items()   # electric heat: never merged
+            if abs(v) >= min_frac * scale or (g == SHED and v > 0)
+            or (g in HEAT_ELECTRIC and abs(v) >= 1e-3)}
     style = {g: st for r in res.values() for g, st in r[1].items()}
     style[SMALL] = ("#e0e0e0", False)
     merged = {}

@@ -360,8 +360,10 @@ def heat_plot(results, cases, labels, solved, span, min_frac=0.01, min_inside=0.
     scale = max([1e-3] + [max(r[0][r[0] > 0].sum(), -r[0][r[0] < 0].sum())
                           for r in res.values()])
     digits = 0 if scale >= 20 else 1 if scale >= 2 else 2   # GWh text for short events
+    # electric heat is never merged away (any change above 1 MWh is shown)
     keep = {g for r in res.values() for g, v in r[0].items()
-            if abs(v) >= min_frac * scale or (g == SHED and v > 0)}
+            if abs(v) >= min_frac * scale or (g == SHED and v > 0)
+            or (g in HEAT_ELECTRIC and abs(v) >= 1e-3)}
     style = {g: st for r in res.values() for g, st in r[1].items()}
     style[OTHER_HEAT] = ("#e0e0e0", False)
     merged = {}
