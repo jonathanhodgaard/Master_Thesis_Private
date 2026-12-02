@@ -20,10 +20,10 @@ Stacked areas, bottom up:
                  at 06:00 every day; that level plus the driving until then is reserved).
                  Recharging in between is ignored.
   wind & solar   available - produced (curtailment), hatched: not firm
-Grey dashed line: stack + room on the interconnectors (import capacity - net import,
-summed over the cables; 0 while a cable is out; includes stopping an export). Not stacked:
-it is cable room, not available power (the neighbour may be short itself, and the model
-already used every import that was worth it). Per cable in the hourly CSV.
+Room on the interconnectors (import capacity - net import, per cable; 0 while a cable is
+out; includes stopping an export) is NOT drawn: it is cable room, not available power
+(the neighbour may be short itself, and the model already used every import that was
+worth it). It stays in the hourly CSV.
 Dark blue line: low-voltage conversion headroom = distribution-grid capacity (high -> low
 voltage) - its flow. At 0 the low-voltage side (households, EVs, heat pumps) cannot get
 more power even when there is spare capacity on the high-voltage side.
@@ -205,10 +205,7 @@ def draw(ax, spare, lv, shed, colors, steps, lv_lw=1.8):
                         alpha=0.55 if c not in FIRM_ORDER + STORAGE_ORDER else 0.95,
                         hatch=hatch, edgecolor="white" if hatch else None, **kw_step)
         bottom = top
-    room = interconnector_room(spare).values
-    if room.max() > 1.0:
-        ax.plot(x, bottom + room, color=IC_COLOR, lw=0.9, ls="--", label=IC_LABEL,
-                drawstyle="steps-post" if steps else "default")
+    # room on the interconnectors is not drawn (only in the hourly CSV)
     ax.fill_between(x, 0, -shed.values, color=SHED_COLOR, hatch="////", edgecolor=SHED_EDGE,
                     lw=0, label="Load shedding (below 0)", **kw_step)
     ax.plot(x, lv.values, color=LV_COLOR, lw=lv_lw, label=LV_LABEL,

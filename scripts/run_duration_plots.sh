@@ -27,7 +27,7 @@
 #                                             district heat (9 fuel cases)
 #   fuelspare    plot_fuel_spare_capacity.py  fuel campaign, 2025, each fuel -100 % for 90
 #                                             days, per year: spare electricity and district
-#                                             heat capacity, worst 14 days per fuel
+#                                             heat capacity, same worst 14 days for all fuels
 #   dispatch     plot_outage_dispatch.py      base cases (all variants, 2013-2014): all four
 #                                             figures; 2025 2013-2014 outage cases: dispatch
 #                                             year + zoom; 2025 worst case (all 3 cables
