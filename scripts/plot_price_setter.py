@@ -13,12 +13,13 @@ Figures (variant plotting.price_setter.variant, default disruption.default_varia
          baseline -> 8 panels.
   focus  one figure per bus and weather year for plotting.price_setter.focus_hours
          (default 2160 h): only the no-outage baseline and plotting.price_setter.focus_case
-         (default se_de_dk1 = all three cables out).
+         (default se_de_dk1 = all three cables out), over the WHOLE model year (every
+         snapshot of the network), not only the event window.
   years  one figure per bus: the focus case at focus_hours, a panel per weather year
          (reference year first), each over its own event window.
 
 Each panel: the hourly price of that bus over the event window (baseline: the same hours,
-no outage), sorted from the highest to the lowest hour; every hour is a dot coloured by its
+no outage; focus figure: the whole year), sorted from the highest to the lowest hour; every hour is a dot coloured by its
 price-setter, on a linear axis. The bar under each panel shows the share of ALL those hours
 per price-setter. Hours at a load-shedding price are left off the curve (counted in the
 bar, and their number is written in the panel): a price at or above
@@ -35,7 +36,8 @@ several are partial, the first in this order is named:
   3. Local plant              most expensive partial plant first: Oil, gas turbines,
                               Gas CHP, coal, biomass power, Biomass CHP, Waste CHP, ...
                               (a CHP's electricity price is fuel cost minus heat revenue)
-  4. Curtailment (wind/solar) wind or solar curtailed: price ~0
+  4. Wind/solar               wind or solar partial (below what the weather allows):
+                              price = its variable cost, ~0-2 €/MWh
   5. Storage                  battery / V2G charging or discharging partially
   6. Demand side (no          no plant or cable is partial; district-heating heat pumps and
      producer at the margin)  resistive heaters, EV charging or electrolysis are partially on
@@ -107,7 +109,7 @@ from scripts.outage_helpers import (  # noqa: E402
 DEFAULT_HOURS = [720, 2160]
 DEFAULT_FOCUS_CASE, DEFAULT_FOCUS_HOURS = "se_de_dk1", 2160
 SIDES = {"AC": "AC bus", "LV": "low-voltage bus"}
-SHED, CURT, STORE, FLEX, UNCLEAR = ("Load shedding", "Curtailment (wind/solar)", "Storage",
+SHED, CURT, STORE, FLEX, UNCLEAR = ("Load shedding", "Wind/solar", "Storage",
                                     "Demand side (no producer at the margin)", "unclear")
 PLANT_ORDER = ["Oil", "Gas turbines", "Gas CHP", "Coal", "Biomass power", "Biomass CHP",
                "Waste CHP", "Nuclear", "Hydrogen", "Other"]   # most expensive first
@@ -354,7 +356,8 @@ def setter_order(names):
     return sorted(names, key=rank)
 
 
-def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols):
+def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols,
+                bar_label="share of the event hours (%)"):
     """cells: {case: DataFrame(price, setter)}. A duration-curve panel per case, with a bar
     of the share of hours per price-setter underneath."""
     nrows = int(np.ceil(len(cases) / ncols))
@@ -383,7 +386,7 @@ def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols):
         for sp in ("top", "right", "left"):
             bar.spines[sp].set_visible(False)
         if r == nrows - 1 or i + ncols >= len(cases):
-            bar.set_xlabel("share of the event hours (%)", fontsize=7.5)
+            bar.set_xlabel(bar_label, fontsize=7.5)
         if case not in cells:
             ax.text(0.5, 0.5, "not solved", transform=ax.transAxes, ha="center",
                     va="center", color="#8a8a8a")
@@ -452,6 +455,7 @@ def main(*config_paths):
         if cell["variant"] != variant or cell["hours"] not in durations:
             continue
         cases, cells = list(cell["paths"]), {"AC": {}, "LV": {}}
+        year_cells, year_span = {"AC": {}, "LV": {}}, {}   # focus figure: the whole year
         for case, path in cell["paths"].items():
             if not path.exists():
                 print(f"not solved yet: {path}")
@@ -471,6 +475,11 @@ def main(*config_paths):
                 hourly.append(d.assign(bus=side, variant=cell["variant"],
                                        weather_year=cell["year"],
                                        duration_hours=cell["hours"], case=case))
+            if cell["hours"] == focus_hours and case in (BASE, focus_case):
+                year_span[case] = (n.snapshots[0], n.snapshots[-1])
+                for side, d in price_setters(n, region, (n.snapshots[0], pd.Timestamp.max)).items():
+                    d["threshold"] = threshold
+                    year_cells[side][case] = d
             del n
         if not cells["AC"]:
             continue
@@ -485,9 +494,19 @@ def main(*config_paths):
             fig = plot_panels(cells[side], cases, labels, colors, title, ylabel, xlabel, ncols=4)
             save(fig, fig_dir / (stem.format(side=side) + ".png"))
             if cell["hours"] == focus_hours and focus_case in cases:
-                fig = plot_panels(cells[side], [BASE, focus_case], labels, colors, title,
-                                  ylabel, xlabel, ncols=2)
-                save(fig, fig_dir / (stem.format(side=side) + f"_{focus_case}.png"))
+                if year_cells[side]:
+                    if len(set(year_span.values())) > 1:
+                        print(f"  warning: the networks cover different periods: {year_span}")
+                    first, last = next(iter(year_span.values()))
+                    year_title = (f"Price-setter on the {label} {bus_name} – {cell['variant']}, "
+                                  f"weather {cell['year']}: whole year {first:%d %b} – "
+                                  f"{last:%d %b} (model calendar); outage during the "
+                                  f"{duration_label(cell['hours'])} event {cell['start']:%d %b} – "
+                                  f"{cell['end']:%d %b}")
+                    fig = plot_panels(year_cells[side], [BASE, focus_case], labels, colors,
+                                      year_title, ylabel, "hours of the year,\nhighest price first",
+                                      ncols=2, bar_label="share of the hours of the year (%)")
+                    save(fig, fig_dir / (stem.format(side=side) + f"_{focus_case}.png"))
                 if focus_case in cells[side]:
                     by_year[side][cell["year"]] = cells[side][focus_case]
                     year_titles[cell["year"]] = (f"weather {cell['year']}\n"

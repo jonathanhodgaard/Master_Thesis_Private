@@ -9,14 +9,15 @@ Copenhagen deliver heat to every district-heating customer in DK2. Physically he
 moves inside one district-heating network (`fv_net`). These maps show how the capacity is
 actually split over separate networks.
 
-Units kept: ENS register rows with
-  - postcode <= 4999 (DK2; the same rule as prepare_danish_heat_capacities.postcode_to_zone),
-  - heat capacity (varmekapacitet_MW) > 0,
-  - no scrap date,
-  - main fuel not "Ej i drift i <year>" (not in operation that year).
+Units kept: the same DK2 units that prepare_danish_heat_capacities.py passes to the model
+(its filters and classification functions are imported, not copied): in operation at end
+2025, on a district-heating network (fv_net), heat capacity > 0, and - for fuel-fired
+units - a fuel the model has a carrier for (bio-oil boilers and excess heat are dropped,
+as in the model). The script stops if the total differs from
+data/existing_infrastructure/existing_chp_heat_capacities.csv (DK2 rows).
 Location: postcode centroid from postcode_coordinates.csv (the register has no
 coordinates). A postcode missing from the cache takes the nearest cached postcode number
-in the same thousand (printed). CHP = a unit with electric capacity > 0.
+in the same thousand (printed). CHP = a fuel-fired unit with electric capacity > 0.
 
 Figures (written to --out-dir, default results/plots/dk2_heat_capacity_map/):
   dk2_heat_capacity_networks.png  one bubble per district-heating network, at the
@@ -25,6 +26,12 @@ Figures (written to --out-dir, default results/plots/dk2_heat_capacity_map/):
   dk2_heat_capacity_plants.png    one dot per plant (vaerk_id), area = heat capacity,
       colour = technology group with the most capacity at that plant.
   dk2_heat_capacity_networks.csv  the per-network numbers behind the first figure.
+  dk2_heat_capacity_tech_pies.png the 10 largest networks as equal-size pies split by model
+      technology (8 groups: biomass/gas/waste CHP, gas/oil/biomass-waste boiler, electric,
+      solar thermal), labelled with the network's installed heat capacity in GW.
+  dk2_heat_capacity_tech_table.png MW per network x technology for the 30 largest networks,
+      plus the rest and the DK2 total.
+  dk2_heat_capacity_network_technologies.csv the full network x technology table.
 
 Usage:
   python scripts/plot_dk2_heat_capacity_map.py [--shapes PATH] [--out-dir DIR]
@@ -32,6 +39,7 @@ Usage:
 
 import argparse
 import re
+import sys
 from pathlib import Path
 
 import geopandas as gpd
@@ -40,8 +48,12 @@ import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prepare_danish_heat_capacities as prep  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "data" / "danish_capacity_sources"
+MODEL_CSV = ROOT / "data" / "existing_infrastructure" / "existing_chp_heat_capacities.csv"
 DEFAULT_SHAPES = ROOT / "resources" / "sector_rolling_2025_DK_SE" / "nuts3_shapes.geojson"
 DK2_NUTS3 = ["DK011", "DK012", "DK013", "DK014", "DK021", "DK022"]
 BORNHOLM = "DK014"
@@ -51,37 +63,89 @@ SHAPES = None  # NUTS3 shapes, set in main()
 C_CHP, C_BOILER, C_ELEC, C_OTHER = "#257de0", "#f47230", "#00b894", "#f2a600"
 TEXT, TEXT2, LAND, COAST = "#191919", "#666666", "#f2f2f2", "#bdbdbd"
 
+# model technologies (folded to 8) -> categorical slots 1-8 in fixed order; pie wedges
+# follow this order so neighbouring wedges are neighbouring palette slots
+TECHS = {
+    "Biomass CHP": "#257de0",
+    "Gas CHP": "#f47230",
+    "Waste CHP": "#00b894",
+    "Gas boiler": "#f2a600",
+    "Oil boiler": "#ee7fac",
+    "Biomass / waste boiler": "#008a17",
+    "Electric (resistive heater, heat pump)": "#6a4ce2",
+    "Solar thermal": "#ec4647",
+}
+
 GROUPS = {  # technology group -> colour, legend order
     "CHP": C_CHP,
     "Fuel boiler (heat only)": C_BOILER,
     "Electric boiler / heat pump": C_ELEC,
-    "Solar thermal / excess heat / other": C_OTHER,
+    "Solar thermal": C_OTHER,
 }
 
 
 def load_units():
+    """DK2 units exactly as prepare_danish_heat_capacities.main selects them for the model."""
     df = pd.read_csv(SRC / "ENS_power_plant_register.csv", sep=";", decimal=",",
                      encoding="utf-8-sig")
-    df["postcode"] = pd.to_numeric(df["vaerk_postnr"], errors="coerce")
-    scrapped = df["skrotdato"].notna() & df["skrotdato"].astype(str).str.strip().ne("")
-    not_running = df["Hovedbrændsel"].astype(str).str.startswith("Ej i drift")
-    keep = ((df["postcode"] <= 4999) & (df["varmekapacitet_MW"].fillna(0) > 0)
-            & ~scrapped & ~not_running)
-    print(f"dropped as not in operation: {int((not_running & (df.postcode <= 4999) & (df.varmekapacitet_MW > 0)).sum())} DK2 units")
-    df = df[keep].copy()
-    df["elkapacitet_MW"] = df["elkapacitet_MW"].fillna(0)
+    df["idriftdato"] = pd.to_datetime(df["idriftdato"], errors="coerce")
+    df["skrotdato"] = pd.to_datetime(df["skrotdato"], errors="coerce")
+    for col in ("elkapacitet_MW", "varmekapacitet_MW"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    active = ((df["idriftdato"].isna() | (df["idriftdato"] <= prep.END_2025))
+              & (df["skrotdato"].isna() | (df["skrotdato"] > prep.END_2025))
+              & (df["Hovedbrændselsgruppe"] != "Ej i drift i 2025"))
+    on_net = df["fv_net"].notna() & df["fv_net"].astype(str).str.strip().ne("")
+    df["vaerk_postnr"] = prep.normalize_postcode(df["vaerk_postnr"])
+    df = df[active & on_net & df["vaerk_postnr"].notna()].copy()
+    df = df[df["vaerk_postnr"].map(prep.postcode_to_zone) == "DK2"]
+    df = df[df["varmekapacitet_MW"].fillna(0) > 0].copy()
+    df["postcode"] = df["vaerk_postnr"].astype(int)
 
-    def group(row):
-        if row.elkapacitet_MW > 0:
-            return "CHP"
-        typ, fuel = str(row.anlaegstype_navn), str(row["Hovedbrændselsgruppe"])
-        if typ.startswith("Varmepumpe") or typ == "Elpatron" or fuel in ("elektricitet", "omgivelsesvarme"):
-            return "Electric boiler / heat pump"
-        if typ in ("Solvarme", "Overskudsvarme") or fuel in ("solenergi", "braendselsfrit"):
-            return "Solar thermal / excess heat / other"
-        return "Fuel boiler (heat only)"
+    fuel = df["Hovedbrændselsgruppe"].str.strip().str.lower()
+    tech = df["anlaegstype_navn"].str.strip().str.lower()
+    electric = [prep.classify_electric_heat(f, t) is not None for f, t in zip(fuel, tech)]
+    solar = [prep.classify_solar_thermal(f, t) is not None for f, t in zip(fuel, tech)]
+    df["group"] = np.select(
+        [electric, solar, df["elkapacitet_MW"].fillna(0) > 0],
+        ["Electric boiler / heat pump", "Solar thermal", "CHP"],
+        "Fuel boiler (heat only)")
+    # the model drops conventional units whose fuel has no carrier (bio-oil, excess heat)
+    conventional = df["group"].isin(["CHP", "Fuel boiler (heat only)"])
+    no_carrier = conventional & fuel.map(prep.FUELTYPE_MAPPING).isna()
+    print(f"left out like the model (fuel without a carrier): {no_carrier.sum()} units, "
+          f"{df.loc[no_carrier, 'varmekapacitet_MW'].sum():.1f} MW "
+          f"({', '.join(sorted(fuel[no_carrier].unique()))})")
+    df = df[~no_carrier].copy()
 
-    df["group"] = df.apply(group, axis=1)
+    # model technology, folded to 8 groups (TECHS)
+    fuel, tech = fuel[df.index], tech[df.index]
+    carrier = fuel.map(prep.FUELTYPE_MAPPING).map(prep.CARRIER_MAPPING).replace("biogas", "solid biomass")
+    df["tech"] = np.select(
+        [df["group"] == "Electric boiler / heat pump",
+         df["group"] == "Solar thermal",
+         (df["group"] == "CHP") & (carrier == "solid biomass"),
+         (df["group"] == "CHP") & (carrier == "gas"),
+         (df["group"] == "CHP") & (carrier == "waste"),
+         carrier == "gas",
+         carrier == "oil",
+         carrier.isin(["solid biomass", "waste"])],
+        ["Electric (resistive heater, heat pump)", "Solar thermal", "Biomass CHP", "Gas CHP",
+         "Waste CHP", "Gas boiler", "Oil boiler", "Biomass / waste boiler"],
+        "unclassified")
+    if (df["tech"] == "unclassified").any():
+        raise ValueError("units without a model technology:\n"
+                         + df.loc[df.tech == "unclassified", ["anlaeg_navn", "Hovedbrændselsgruppe"]].to_string())
+    by_tech = df.groupby("tech")["varmekapacitet_MW"].sum()
+    print("by technology (MW):", by_tech.round(1).to_dict())
+
+    model = pd.read_csv(MODEL_CSV)
+    model_total = model.loc[model.node == "DK2", "heating_capacity"].sum()
+    total = df["varmekapacitet_MW"].sum()
+    print(f"DK2 heat capacity: map {total:.1f} MW, model input {model_total:.1f} MW")
+    if abs(total - model_total) > 0.5:
+        raise ValueError(f"map total {total:.1f} MW differs from {MODEL_CSV.name} "
+                         f"({model_total:.1f} MW); the selection is out of step with the model")
 
     pc = pd.read_csv(SRC / "postcode_coordinates.csv").set_index("postcode")
     coords = {}
@@ -96,7 +160,7 @@ def load_units():
     xy = pd.DataFrame(coords).T
     df["lon"] = df["postcode"].map(xy["longitude"])
     df["lat"] = df["postcode"].map(xy["latitude"])
-    df["network"] = df["fv_net_navn"].where(df["fv_net"].notna(), None)
+    df["network"] = df["fv_net_navn"]
     return df
 
 
@@ -105,15 +169,11 @@ def summarise_networks(df):
     df["chp_MW"] = df["varmekapacitet_MW"].where(df["group"] == "CHP", 0)
     df["wlon"] = df["lon"] * df["varmekapacitet_MW"]
     df["wlat"] = df["lat"] * df["varmekapacitet_MW"]
-    # units without a network are their own island: one point per plant
-    df["key"] = df["network"].fillna("(no network) " + df["anlaeg_navn"].astype(str)
-                                     + " " + df["vaerk_id"].astype(str))
-    net = df.groupby("key").agg(heat_MW=("varmekapacitet_MW", "sum"),
-                                chp_heat_MW=("chp_MW", "sum"),
-                                wlon=("wlon", "sum"), wlat=("wlat", "sum"),
-                                units=("varmekapacitet_MW", "size"),
-                                plants=("vaerk_id", "nunique"),
-                                has_network=("network", lambda s: s.notna().any()))
+    net = df.groupby("network").agg(heat_MW=("varmekapacitet_MW", "sum"),
+                                    chp_heat_MW=("chp_MW", "sum"),
+                                    wlon=("wlon", "sum"), wlat=("wlat", "sum"),
+                                    units=("varmekapacitet_MW", "size"),
+                                    plants=("vaerk_id", "nunique"))
     net["lon"] = net.pop("wlon") / net["heat_MW"]
     net["lat"] = net.pop("wlat") / net["heat_MW"]
     net["share"] = net["heat_MW"] / net["heat_MW"].sum()
@@ -171,14 +231,13 @@ def plot_networks(net, out):
     order = net.sort_values("heat_MW")  # small on top
     for name, r in order.iterrows():
         a = place(ax, born, r.lon, r.lat)
-        edge = TEXT2 if r.has_network else "#9c9c9c"
-        a.scatter(r.lon, r.lat, s=r.heat_MW * SIZE_PER_MW, facecolor=C_BOILER if r.has_network else "#cfcfcf",
+        a.scatter(r.lon, r.lat, s=r.heat_MW * SIZE_PER_MW, facecolor=C_BOILER,
                   alpha=0.55, edgecolor="white", linewidth=1.0, zorder=3)
         if r.chp_heat_MW > 0:
             a.scatter(r.lon, r.lat, s=r.chp_heat_MW * SIZE_PER_MW, facecolor=C_CHP, alpha=0.9,
                       edgecolor="white", linewidth=1.0, zorder=4)
 
-    top = net[net.has_network].head(8)
+    top = net.head(8)
     for name, r in top.iterrows():
         a = place(ax, born, r.lon, r.lat)
         rad = np.sqrt(r.heat_MW * SIZE_PER_MW / np.pi)
@@ -191,19 +250,15 @@ def plot_networks(net, out):
     ax.legend(handles=[
         Line2D([], [], marker="o", ls="", markersize=9, markerfacecolor=C_CHP, markeredgecolor="white", label="CHP heat capacity"),
         Line2D([], [], marker="o", ls="", markersize=9, markerfacecolor=C_BOILER, alpha=0.55, markeredgecolor="white", label="Heat-only capacity"),
-        Line2D([], [], marker="o", ls="", markersize=9, markerfacecolor="#cfcfcf", markeredgecolor="white", label="Unit not on a network"),
     ], loc="upper left", frameon=False, fontsize=8)
 
     # share bar: top networks + the rest
     n_top = 12
-    shown = net[net.has_network].head(n_top)
-    rest_net = net[net.has_network].iloc[n_top:]
-    no_net = net[~net.has_network]
+    shown = net.head(n_top)
+    rest_net = net.iloc[n_top:]
     rows = [(short(k), r.chp_heat_MW, r.heat_MW - r.chp_heat_MW) for k, r in shown.iterrows()]
     rows.append((f"{len(rest_net)} other networks", rest_net.chp_heat_MW.sum(),
                  rest_net.heat_MW.sum() - rest_net.chp_heat_MW.sum()))
-    rows.append((f"{no_net.units.sum()} units not on a network", no_net.chp_heat_MW.sum(),
-                 no_net.heat_MW.sum() - no_net.chp_heat_MW.sum()))
     total = net.heat_MW.sum()
     labels = [r[0] for r in rows][::-1]
     chp = np.array([r[1] for r in rows][::-1])
@@ -227,10 +282,10 @@ def plot_networks(net, out):
     bar.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=C_CHP), plt.Rectangle((0, 0), 1, 1, color=C_BOILER)],
                labels=["CHP", "Heat only"], loc="lower right", frameon=False, fontsize=8)
 
-    n_net = int(net.has_network.sum())
+    n_net = len(net)
     fig.suptitle(f"DK2 heating capacity sits in {n_net} separate district-heating networks "
                  f"({total:,.0f} MW in total)", x=0.02, ha="left", fontsize=13, color=TEXT)
-    fig.text(0.02, 0.925, "ENS power plant register (2025), units in operation. Bubble at the "
+    fig.text(0.02, 0.925, "ENS power plant register (2025): the units in the model's DK2 heat capacity. Bubble at the "
              "capacity-weighted centre of each network's postcodes. The model treats all of "
              "it as one DK2 heat bus.", fontsize=8.5, color=TEXT2)
     fig.savefig(out, dpi=200, bbox_inches="tight")
@@ -268,9 +323,193 @@ def plot_plants(df, out):
               loc="upper left", frameon=False, fontsize=8)
     fig.suptitle(f"DK2 heat plants: {len(plant)} plants, {plant.heat_MW.sum():,.0f} MW heat capacity",
                  x=0.02, ha="left", fontsize=13, color=TEXT)
-    fig.text(0.02, 0.925, "ENS power plant register (2025), units in operation, placed at their "
+    fig.text(0.02, 0.925, "ENS power plant register (2025): the units in the model's DK2 heat capacity, placed at their "
              "postcode centre (plants sharing a postcode are spread slightly).",
              fontsize=8.5, color=TEXT2)
+    fig.savefig(out, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    print(f"wrote {out}")
+
+
+def tech_table(df):
+    """MW per network (rows, largest first) and model technology (columns, TECHS order)."""
+    t = df.pivot_table(index="network", columns="tech", values="varmekapacitet_MW",
+                       aggfunc="sum", fill_value=0.0).reindex(columns=list(TECHS), fill_value=0.0)
+    t["Total"] = t.sum(axis=1)
+    return t.sort_values("Total", ascending=False)
+
+
+def place_pies(pies, cos0):
+    """Push overlapping pies apart (largest stays put); positions in lon*cos0 / lat space."""
+    pos = {k: np.array([p["lon"] * cos0, p["lat"]]) for k, p in pies.items()}
+    order = sorted(pies, key=lambda k: -pies[k]["r"])
+    for _ in range(200):
+        moved = False
+        for i, a in enumerate(order):
+            for b in order[i + 1:]:  # b is smaller: b moves
+                d = pos[b] - pos[a]
+                dist = np.hypot(*d)
+                need = pies[a]["r"] + pies[b]["r"] + 0.012
+                if dist < need:
+                    pos[b] = pos[a] + (d / dist if dist > 1e-9 else np.array([1.0, 0.0])) * need
+                    moved = True
+        if not moved:
+            break
+    return {k: (v[0] / cos0, v[1]) for k, v in pos.items()}
+
+
+def plot_tech_pies(df, out, n=10):
+    table = tech_table(df)
+    top = table.head(n)
+    centres = df.assign(wlon=df.lon * df.varmekapacitet_MW, wlat=df.lat * df.varmekapacitet_MW) \
+        .groupby("network")[["wlon", "wlat", "varmekapacitet_MW"]].sum()
+    lat0 = 55.5
+    cos0 = np.cos(np.radians(lat0))
+
+    fig = plt.figure(figsize=(11, 8.5))
+    ax = fig.add_axes([0.0, 0.0, 0.78, 0.9])
+    born = draw_base(ax)
+    fig.canvas.draw()
+
+    # every pie the same size (radius in lat degrees): the mix matters, not the size
+    r_pie = 0.0975
+    pies = {}
+    for name, row in top.iterrows():
+        lon = centres.at[name, "wlon"] / centres.at[name, "varmekapacitet_MW"]
+        lat = centres.at[name, "wlat"] / centres.at[name, "varmekapacitet_MW"]
+        if lon > 14:  # Bornholm: move the point to where it sits in the inset
+            disp = born.transData.transform((lon, lat))
+            lon, lat = ax.transData.inverted().transform(disp)
+        pies[name] = dict(lon=lon, lat=lat, r=r_pie)
+    placed = place_pies(pies, cos0)
+
+    labels, pie_axes = [], []
+    for name, p in pies.items():
+        x, y = placed[name]
+        if np.hypot((x - p["lon"]) * cos0, y - p["lat"]) > 1e-3:  # moved: leader line
+            ax.plot([p["lon"], x], [p["lat"], y], color=TEXT2, lw=0.7, zorder=4)
+        ax.scatter(p["lon"], p["lat"], s=10, color=TEXT, zorder=6)
+        r = p["r"]
+        # square in display units: lon extent 2r/cos0, lat extent 2r
+        pa = ax.inset_axes([x - r / cos0, y - r, 2 * r / cos0, 2 * r], transform=ax.transData, zorder=5)
+        vals = top.loc[name, list(TECHS)]
+        vals = vals[vals > 0]
+        pa.pie(vals.values, colors=[TECHS[t] for t in vals.index], startangle=90, counterclock=False,
+               wedgeprops=dict(edgecolor="white", linewidth=1.0))
+        pa.set_aspect("equal")
+        pa.set_axis_off()
+        pie_axes.append(pa)
+        label = f"{short(name)}\n{top.at[name, 'Total'] / 1e3:.2f} GW"
+        labels.append((name, x, y, r, label))
+
+    leg = ax.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for c in TECHS.values()],
+                    labels=list(TECHS), title="Model technology (heat capacity)", title_fontsize=8,
+                    loc="upper left", frameon=False, fontsize=8)
+    # labels: first of right / left / below / above that hits no pie, label or the legend
+    fig.canvas.draw()
+    rend = fig.canvas.get_renderer()
+    taken = [leg.get_window_extent(rend)] + [pa.get_window_extent(rend) for pa in pie_axes]
+    def overlap_area(a, b):
+        w = min(a.x1, b.x1) - max(a.x0, b.x0)
+        h = min(a.y1, b.y1) - max(a.y0, b.y0)
+        return max(w, 0) * max(h, 0)
+
+    for name, x, y, r, label in labels:  # largest network first
+        d = r / np.sqrt(2)  # diagonal anchor on the pie edge
+        candidates = (((x + r / cos0, y), (4, 0), "left", "center"),
+                      ((x - r / cos0, y), (-4, 0), "right", "center"),
+                      ((x, y - r), (0, -3), "center", "top"),
+                      ((x, y + r), (0, 3), "center", "bottom"),
+                      ((x + d / cos0, y + d), (3, 3), "left", "bottom"),
+                      ((x - d / cos0, y + d), (-3, 3), "right", "bottom"),
+                      ((x + d / cos0, y - d), (3, -3), "left", "top"),
+                      ((x - d / cos0, y - d), (-3, -3), "right", "top"))
+        own = 1 + list(pies).index(name)  # this pie's own box in `taken`
+        best = None
+        for anchor, off, ha, va in candidates:
+            t = ax.annotate(label, anchor, xytext=off, textcoords="offset points", fontsize=8,
+                            color=TEXT, ha=ha, va=va, zorder=7)
+            box = t.get_window_extent(rend)
+            cost = sum(overlap_area(box, b) for i, b in enumerate(taken) if i != own)
+            if best is None or cost < best[0]:
+                if best is not None:
+                    best[1].remove()
+                best = (cost, t, box)
+            else:
+                t.remove()
+            if cost == 0:
+                break
+        taken.append(best[2])
+
+    shown = top.Total.sum() / table.Total.sum()
+    n_bio = int((table["Biomass CHP"] > 0).sum())
+    fig.suptitle(f"Technology mix of the {n} largest district-heating networks in DK2",
+                 x=0.02, ha="left", fontsize=13, color=TEXT)
+    fig.text(0.02, 0.925,
+             f"Share of each network's heat capacity by technology (all pies the same size; label = "
+             f"installed heat capacity). The {n} networks hold {shown:.0%} of the "
+             f"{table.Total.sum() / 1e3:.2f} GW in the model.\n"
+             f"Black dot = network location (pies moved apart where they overlap). Only {n_bio} of "
+             f"{len(table)} networks have biomass CHP.",
+             fontsize=8.5, color=TEXT2, va="top")
+    fig.savefig(out, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    print(f"wrote {out}")
+
+
+def plot_tech_table(df, out, n=30):
+    from matplotlib.colors import LinearSegmentedColormap, LogNorm
+
+    table = tech_table(df)
+    rest = table.iloc[n:]
+    t = table.head(n).copy()
+    t.index = [short(i) for i in t.index]
+    t.loc[f"{len(rest)} other networks"] = rest.sum()
+    t.loc["DK2 total (model)"] = table.sum()
+    cols = list(TECHS)
+    vals = t[cols].to_numpy()
+
+    cmap = LinearSegmentedColormap.from_list("blue", ["#cce3fd", "#6aabf1", "#2370cd", "#0e3d7e"])
+    norm = LogNorm(vmin=1, vmax=t.loc[t.index[:-2], cols].to_numpy().max())
+    fig, ax = plt.subplots(figsize=(11, 0.3 * len(t) + 2.2))
+    shown = np.where(vals > 0, vals, np.nan)
+    body = shown.copy()
+    body[-2:] = np.nan  # summary rows drawn grey, not on the colour scale
+    ax.imshow(body, cmap=cmap, norm=norm, aspect="auto")
+    grey = np.full(vals.shape, np.nan)
+    grey[-2:] = 1  # summary rows
+    ax.imshow(grey, cmap="Greys", vmin=0, vmax=8, aspect="auto")
+    for i in range(len(t)):
+        for j, c in enumerate(cols):
+            v = vals[i, j]
+            dark = i < len(t) - 2 and v > 0 and norm(v) > 0.55
+            ax.text(j, i, f"{v:,.0f}" if v >= 0.5 else ("<1" if v > 0 else "–"),
+                    ha="center", va="center", fontsize=7.5, color="white" if dark else TEXT)
+        ax.text(len(cols) - 0.4, i, f"{t['Total'].iloc[i]:,.0f}", ha="left", va="center",
+                fontsize=7.5, color=TEXT, fontweight="bold")
+    ax.text(len(cols) - 0.4, -0.9, "Total", ha="left", va="center", fontsize=8, color=TEXT,
+            fontweight="bold")
+    heads = [c.replace(" / ", " /\n").replace(" (resistive heater, heat pump)", "\n(resistive heater,\nheat pump)")
+             .replace(" thermal", "\nthermal").replace(" CHP", "\nCHP").replace(" boiler", "\nboiler")
+             for c in cols]
+    ax.set_xticks(range(len(cols)), heads, fontsize=8, color=TEXT)
+    ax.xaxis.tick_top()
+    labels = list(t.index)
+    ax.set_yticks(range(len(t)), labels, fontsize=8, color=TEXT)
+    for lab, name in zip(ax.get_yticklabels(), labels):
+        if name in t.index[:-2] and t.at[name, "Biomass CHP"] == 0:
+            lab.set_fontweight("bold")
+    ax.axhline(len(t) - 2.5, color=TEXT2, lw=0.8)
+    ax.tick_params(length=0)
+    for s in ax.spines.values():
+        s.set_visible(False)
+    ax.set_xlim(-0.5, len(cols) + 0.4)
+    ax.set_title(f"Heat capacity (MW) per district-heating network and model technology – "
+                 f"DK2, {n} largest of {len(table)} networks", fontsize=11, color=TEXT,
+                 loc="left", pad=40)
+    fig.text(0.01, 0.005, "Bold network = no biomass CHP on that network. Colour scale is "
+             "logarithmic; – = none. ENS power plant register (2025), units as in the model input.",
+             fontsize=8, color=TEXT2)
     fig.savefig(out, dpi=200, bbox_inches="tight")
     plt.close(fig)
     print(f"wrote {out}")
@@ -289,10 +528,14 @@ def main():
     df = load_units()
     net = summarise_networks(df)
     net.to_csv(args.out_dir / "dk2_heat_capacity_networks.csv", float_format="%.2f")
-    print(net[net.has_network].head(15)[["heat_MW", "chp_heat_MW", "share", "units", "plants"]]
+    print(net.head(15)[["heat_MW", "chp_heat_MW", "share", "units", "plants"]]
           .round(3).to_string())
     plot_networks(net, args.out_dir / "dk2_heat_capacity_networks.png")
     plot_plants(df, args.out_dir / "dk2_heat_capacity_plants.png")
+    tech_table(df).to_csv(args.out_dir / "dk2_heat_capacity_network_technologies.csv",
+                          float_format="%.2f")
+    plot_tech_pies(df, args.out_dir / "dk2_heat_capacity_tech_pies.png")
+    plot_tech_table(df, args.out_dir / "dk2_heat_capacity_tech_table.png")
 
 
 if __name__ == "__main__":
