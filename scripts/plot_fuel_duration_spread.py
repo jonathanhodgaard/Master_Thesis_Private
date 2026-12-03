@@ -29,7 +29,8 @@ variant, from its no-disruption network of the reference weather year:
   district heat peak: % of DK2 peak district heat demand; energy: % of DK2 annual
                 district heat demand; hours: % of the year
 A second figure per variant and kind shows only the reference and the three -100 % cases
-(plotting.fuel_duration_spread.focus_pct, default 100), with wider columns.
+(plotting.fuel_duration_spread.focus_pct, default 100), with wider columns. Every figure
+is also written with linear y-axes (suffix _linear), easier to read off than symlog.
 
 Metrics are cached in the CSV below; a network is only reloaded when it is new or its file
 changed. Run from the repository root, config files merged in order (common file first)::
@@ -39,6 +40,7 @@ changed. Run from the repository root, config files merged in order (common file
 Output: {output_root}/fuel/plots/duration_spread/
     fuel_duration_spread_<label>_<kind>_<variant>.png            all fuel cases
     fuel_duration_spread_<label>_<kind>_<variant>_<pct>pct.png    reference + -<pct> % cases
+    ..._linear.png                       the same two figures with linear y-axes
     fuel_duration_spread_<label>.csv     one row per variant, weather year, case, duration, kind
     fuel_duration_spread_<label>_references.csv     the 100 % values of the right-hand axes
 """
@@ -168,14 +170,15 @@ def references(t, reference, region, noise, cache_csv):
     return out
 
 
-def panel_labels(kind):
+def panel_labels(kind, log=True):
     what = KINDS[kind][3]
+    scale = " (symlog)" if log else ""
     return {"peak_MW": f"peak {what}\n(MW)",
-            "ens_GWh": "energy not served\n(GWh, symlog)",
-            "shedding_hours": f"hours with\n{what} (symlog)"}
+            "ens_GWh": "energy not served\n(GWh" + (", symlog)" if log else ")"),
+            "shedding_hours": f"hours with\n{what}{scale}"}
 
 
-def add_share_axes(axes, ref, kind, label):
+def add_share_axes(axes, ref, kind, label, log=True):
     """Right-hand % axis on the last column of each row (a twin axis with the same scale
     times a constant, also symlog), as plot_duration_spread.add_share_axes."""
     peak_ref, demand, year_h, year = ref
@@ -198,7 +201,7 @@ def add_share_axes(axes, ref, kind, label):
             continue
         ax = axes[i][-1]
         tw = ax.twinx()
-        if col in LINTHRESH:
+        if log and col in LINTHRESH:
             tw.set_yscale("symlog", linthresh=LINTHRESH[col] * k, linscale=0.5)
         lo, hi = ax.get_ylim()
         tw.set_ylim(lo * k, hi * k)
@@ -225,8 +228,9 @@ def layout(cases, gaps=True):
 
 
 def plot_kind(t, kind, years, cases, durations, labels, title, share_ref=None, label="DK2",
-              col_width=2.0, gaps=True):
-    """t: rows of one variant and kind. years: reference first. cases: BASE first."""
+              col_width=2.0, gaps=True, log=True):
+    """t: rows of one variant and kind. years: reference first. cases: BASE first.
+    log=False: linear y-axes on every row (no symlog)."""
     colors = {y: YEAR_COLORS[i % len(YEAR_COLORS)] for i, y in enumerate(years)}
     order = sorted(years)
     offset = {y: (order.index(y) - (len(years) - 1) / 2) * 0.09 for y in years}
@@ -242,7 +246,7 @@ def plot_kind(t, kind, years, cases, durations, labels, title, share_ref=None, l
                 grid[i, j].set_visible(False)
     used = [j for j, s in enumerate(slots) if s is not None]
     axes = grid[:, used]   # the case columns only
-    ylabels = panel_labels(kind)
+    ylabels = panel_labels(kind, log)
     t = t.assign(ens_GWh=t.ens_MWh / 1e3)
     for j, case in enumerate(cases):
         sub = t[t.case == case]
@@ -264,7 +268,7 @@ def plot_kind(t, kind, years, cases, durations, labels, title, share_ref=None, l
                 ax.scatter([pos[h] + offset[year] for h in g.duration_hours], g[col],
                            s=26, color=colors[year], zorder=3, clip_on=False,
                            edgecolor="white", lw=0.7)
-            if col in LINTHRESH:
+            if log and col in LINTHRESH:
                 ax.set_yscale("symlog", linthresh=LINTHRESH[col], linscale=0.5)
             ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"
                                                            if v >= 1 or v == 0 else f"{v:g}"))
@@ -288,10 +292,10 @@ def plot_kind(t, kind, years, cases, durations, labels, title, share_ref=None, l
         axes[0, j].set_title(f"{name}\n[{n_years}/{len(years)} years]", fontsize=9)
     for i, col in enumerate(PANELS):   # shared row limits from all panels' data
         top = float(t[col].max()) if len(t) else 0.0
-        top = (top * 2.0 if col in LINTHRESH else top * 1.08) if top > 0 else 1.0
+        top = (top * 2.0 if log and col in LINTHRESH else top * 1.08) if top > 0 else 1.0
         axes[i, 0].set_ylim(0, max(top, 1.0))
     if share_ref is not None:
-        add_share_axes(axes, share_ref, kind, label)
+        add_share_axes(axes, share_ref, kind, label, log)
     handles, names = [], []
     for k, y in enumerate(years):
         solved = (t.weather_year == y).any()
@@ -336,11 +340,13 @@ def main(*config_paths):
         figures = [([BASE] + stems, "", 2.0, True)]
         if focus:
             figures.append(([BASE] + focus, f"_{focus_pct}pct", 3.6, False))
-        for cases, suffix, width, gaps in figures:
+        for (cases, suffix, width, gaps), log in [(f, lg) for f in figures
+                                                   for lg in (True, False)]:
             fig = plot_kind(g, kind, years, cases, durations, labels, title,
                             share_ref=refs.get((variant, kind)), label=label, col_width=width,
-                            gaps=gaps)
-            png = fig_dir / f"fuel_duration_spread_{label}_{kind}_{variant}{suffix}.png"
+                            gaps=gaps, log=log)
+            png = fig_dir / (f"fuel_duration_spread_{label}_{kind}_{variant}{suffix}"
+                             f"{'' if log else '_linear'}.png")
             fig.savefig(png, dpi=200, bbox_inches="tight")
             plt.close(fig)
             print(f"wrote {png}")
