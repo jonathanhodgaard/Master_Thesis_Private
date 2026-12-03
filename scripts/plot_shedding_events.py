@@ -81,7 +81,8 @@ def length_bins(max_len):
     return np.array(sorted({e for e in edges if e <= max_len} | {max_len + 1}))
 
 
-def events_plot(ev, years, colors, max_len, max_share, max_peak, title):
+def events_plot(ev, years, colors, max_len, max_share, max_peak, title, what="load shedding",
+                peak_label="peak missing capacity\nin the event (MW)"):
     """Two panels, all weather years pooled, x = event length (h):
     top    = share of the case's shedding hours in events of that length, stacked by year
              (events up to LINEAR_MAX h: one bar per hour; longer: binned, log x-axis);
@@ -124,7 +125,7 @@ def events_plot(ev, years, colors, max_len, max_share, max_peak, title):
                          ha="center", va="bottom", fontsize=7.5, color="#1a1a1a")
     if ev.empty:
         for ax in (ax1, ax2):
-            ax.text(0.5, 0.5, "no load shedding in any weather year", transform=ax.transAxes,
+            ax.text(0.5, 0.5, f"no {what} in any weather year", transform=ax.transAxes,
                     ha="center", va="center", color="#8a8a8a")
     else:   # summary under the title, so it never sits on the bars
         title += (f"\n{len(ev)} events, {int(total_h):,} h of shedding, "
@@ -132,7 +133,7 @@ def events_plot(ev, years, colors, max_len, max_share, max_peak, title):
                   "number above a bar = events of that length (all years)")
     ax1.set_ylabel("share of shedding hours\n(%)")
     ax1.set_ylim(0, max_share * 1.18)   # room for the event counts above the bars
-    ax2.set_ylabel("peak missing capacity\nin the event (MW)")
+    ax2.set_ylabel(peak_label)
     ax2.set_ylim(0, max_peak * 1.1)
     ax2.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"))
     if log:
@@ -142,10 +143,10 @@ def events_plot(ev, years, colors, max_len, max_share, max_peak, title):
         ax2.set_xticks(ticks, [f"{t:,}" for t in ticks])
         ax2.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
         ax2.set_xlim(0.9, edges[-1] * 1.05)
-        ax2.set_xlabel("event length (consecutive hours with load shedding, log scale; "
+        ax2.set_xlabel(f"event length (consecutive hours with {what}, log scale; "
                        "bars: grouped lengths)")
     else:
-        ax2.set_xlabel("event length (consecutive hours with load shedding)")
+        ax2.set_xlabel(f"event length (consecutive hours with {what})")
         if max_len <= 30:
             ax2.set_xticks(edges[:-1])
         else:
