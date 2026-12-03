@@ -48,7 +48,9 @@ several are partial, the first in this order is named:
                               hour and their tanks hold minutes, so they follow the price
                               instead of setting it. Only the units' own capacity limits are
                               checked, not e.g. EV driving demand.
-  unclear                     none of the above
+  unclear                     none of the above. Kept in the CSVs but not drawn: no dot, no
+                              legend entry; the bar leaves their share blank at its end and
+                              the panel note gives their number.
 
 Partial cable: with transmission losses PyPSA limits |flow| + loss (not p0) to the line's
 capacity, so that sum is compared with the limit. A line with a directional exchange limit
@@ -363,7 +365,9 @@ def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols,
     nrows = int(np.ceil(len(cases) / ncols))
     fig = plt.figure(figsize=(4.2 * ncols, 3.9 * nrows), constrained_layout=True)
     gs = fig.add_gridspec(2 * nrows, ncols, height_ratios=[1, 0.1] * nrows)
-    present = setter_order({s for d in cells.values() for s in d.setter.unique()})
+    # "unclear" hours are not drawn (no dot, no bar segment, no legend entry): the bar keeps
+    # its share as a blank gap at the end and the panel note gives their number
+    present = setter_order({s for d in cells.values() for s in d.setter.unique()} - {UNCLEAR})
     first = None
     for i, case in enumerate(cases):
         r, c = divmod(i, ncols)
@@ -404,6 +408,9 @@ def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols,
         if hidden.any():
             note += (f"\n{int(hidden.sum())} h at load-shedding prices\n"
                      f"(≥ {threshold:,.0f} €/MWh) not shown")
+        unclear = int((d.setter == UNCLEAR).sum())
+        if unclear:
+            note += f"\n{unclear} h without a clear price-setter not shown"
         ax.text(0.98, 0.95, note, transform=ax.transAxes, ha="right", va="top",
                 fontsize=6.5, color="#6b6b6b")
         counts = d.setter.value_counts()
@@ -417,7 +424,7 @@ def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols,
                      edgecolor="white", lw=0.4)
             if w >= 8:
                 bar.text(left + w / 2, 0, f"{w:.0f}", ha="center", va="center", fontsize=6.5,
-                         color="white" if s not in (CURT, UNCLEAR) else "#333333")
+                         color="white" if s != CURT else "#333333")
             left += w
         bar.set_ylim(-0.5, 0.5)
     low = min([0.0] + [float(d.price.min()) for d in cells.values() if len(d)])
