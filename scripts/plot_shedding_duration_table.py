@@ -13,7 +13,11 @@ disruption.default_weather_year only):
   cell    = red if DK2's electricity load shedding exceeds plotting.shed_noise_mw (default
             0.1 MW) in ANY hour of the whole simulated year, also outside the event
             (e.g. while storage refills afterwards); green otherwise; grey = not solved.
-            Text: energy not served (MWh) and peak shedding (MW) over the year.
+            Text: "shedding" / "no shedding" only.
+A second figure per variant and weather year has only the focus case
+(plotting.shedding_table.focus_case, default se_de_dk1 = all three cables out), one cell
+per duration, with energy not served (MWh), peak shedding (MW) and hours with shedding,
+all over the whole simulated year.
 The baseline row is the same no-outage run in every column: if it is red, shedding in a
 case is not (only) caused by the outage.
 
@@ -25,6 +29,7 @@ order (common file first)::
 
 Output: {output_root}/interconnector/plots/shedding_table/
     shedding_duration_table_<label>_<variant>_<weather year>.png
+    shedding_duration_focus_<label>_<variant>_<weather year>_<focus case>.png
     shedding_duration_table_<label>.csv     one row per variant, weather year, case and duration
 """
 import sys
@@ -55,7 +60,7 @@ def table_plot(t, cases, durations, labels, title):
             if row is None or pd.isna(row.ens_MWh):
                 color, text = GREY, "not solved"
             elif row.shed:
-                color, text = RED, f"{row.ens_MWh:,.0f} MWh\npeak {row.peak_MW:,.0f} MW"
+                color, text = RED, "shedding"
             else:
                 color, text = GREEN, "no shedding"
             ax.add_patch(plt.Rectangle((j, y), 1, 1, facecolor=color, edgecolor="white", lw=2))
@@ -77,9 +82,41 @@ def table_plot(t, cases, durations, labels, title):
     ax.set_title(title, fontsize=10)
     handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in (GREEN, RED, GREY)]
     fig.legend(handles, ["no electricity load shedding in DK2 all year",
-                         "load shedding in DK2 (MWh not served, peak), whole year",
+                         "load shedding in DK2 in at least one hour of the year",
                          "not solved"],
                loc="outside lower center", ncol=3, frameon=False, fontsize=8)
+    return fig
+
+
+def focus_plot(t, case, durations, labels, title):
+    """One row: the focus case for every duration, with energy not served, peak shedding and
+    hours with shedding over the whole year. t as in table_plot."""
+    fig, ax = plt.subplots(figsize=(1.9 * len(durations) + 2.2, 2.3), constrained_layout=True)
+    for j, hours in enumerate(durations):
+        row = t.loc[(case, hours)] if (case, hours) in t.index else None
+        if row is None or pd.isna(row.ens_MWh):
+            color, text = GREY, "not solved"
+        elif row.shed:
+            color = RED
+            text = (f"ENS {row.ens_MWh:,.0f} MWh\npeak {row.peak_MW:,.0f} MW\n"
+                    f"{int(row.shedding_hours):,} h with shedding")
+        else:
+            color, text = GREEN, "no shedding"
+        ax.add_patch(plt.Rectangle((j, 0), 1, 1, facecolor=color, edgecolor="white", lw=2))
+        ax.text(j + 0.5, 0.5, text, ha="center", va="center", fontsize=8.5, linespacing=1.5,
+                color="#1a1a1a" if color != GREY else "#6e6e6e")
+    ax.set_xlim(0, len(durations))
+    ax.set_ylim(0, 1)
+    ax.set_xticks([j + 0.5 for j in range(len(durations))],
+                  [duration_label(h) for h in durations], fontsize=9)
+    ax.set_yticks([0.5], [case_label(case, labels)], fontsize=9)
+    ax.xaxis.tick_top()
+    ax.tick_params(length=0)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    ax.set_title(title, fontsize=10)
+    fig.text(0.5, -0.02, "ENS = energy not served; all values over the whole simulated year",
+             ha="center", va="top", fontsize=8, color="#555555")
     return fig
 
 
@@ -91,7 +128,9 @@ def main(*config_paths):
     region, label = opts.get("region", "DK0 0AC"), opts.get("region_label", "DK2")
     noise = float(opts.get("shed_noise_mw", 0.1))
     labels = opts.get("case_labels") or {}
-    years = (opts.get("shedding_table") or {}).get("weather_years") or [cfg["default_weather_year"]]
+    table_opts = opts.get("shedding_table") or {}
+    years = table_opts.get("weather_years") or [cfg["default_weather_year"]]
+    focus = table_opts.get("focus_case", "se_de_dk1")
     cfg["weather_years"] = {y: cfg["weather_years"][y] for y in years}
     fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "shedding_table"
     fig_dir.mkdir(parents=True, exist_ok=True)
@@ -124,6 +163,16 @@ def main(*config_paths):
                          f"Electricity load shedding in {label} over the whole year: "
                          f"{variant}, weather {year}")
         png = fig_dir / f"shedding_duration_table_{label}_{variant}_{year}.png"
+        fig.savefig(png, dpi=200, bbox_inches="tight")
+        plt.close(fig)
+        print(f"wrote {png}")
+        if focus not in cases:
+            print(f"focus case {focus} not in {variant} {year}: no focus figure")
+            continue
+        fig = focus_plot(g.set_index(["case", "duration_hours"]), focus, durations, labels,
+                         f"Electricity load shedding in {label} over the whole year: "
+                         f"{variant}, weather {year}")
+        png = fig_dir / f"shedding_duration_focus_{label}_{variant}_{year}_{focus}.png"
         fig.savefig(png, dpi=200, bbox_inches="tight")
         plt.close(fig)
         print(f"wrote {png}")
