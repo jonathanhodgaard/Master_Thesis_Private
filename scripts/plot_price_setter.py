@@ -49,7 +49,9 @@ several are partial, the first in this order is named:
   unclear                     none of the above
 
 Partial cable: with transmission losses PyPSA limits |flow| + loss (not p0) to the line's
-capacity, so that sum is compared with the limit.
+capacity, so that sum is compared with the limit. A line with a directional exchange limit
+(sector.directional_ac_limits, stored in n.meta; Øresund: 1,700 MW to SE, 1,300 MW to DK2)
+is also full when its flow reaches that limit, which binds well before the thermal one.
 
 Price check (CSV only, not drawn): each candidate's own marginal value is computed from the
 model's prices and compared with its bus price (1 €/MWh or 1 %). A link between its limits
@@ -257,6 +259,10 @@ def price_setters(n, region, window):
             ok = c[gens] & pd.DataFrame({g: matches(bus, mc_gen[g]) for g in gens}, index=sn)
             curt.append((bus, c[gens].any(axis=1), ok.any(axis=1)))
 
+    # directional exchange limits on Line-s (scripts/directional_ac_limits.py)
+    directional = {rec["line"]: (rec["orientation"], float(rec["forward_mw"]),
+                                 float(rec["reverse_mw"]))
+                   for rec in ((n.meta or {}).get("directional_ac_limits") or {}).get("limits", [])}
     for (r, far), name in INTERCONNECTOR_NAMES.items():
         if r != region:
             continue
@@ -271,6 +277,10 @@ def price_setters(n, region, window):
                 flow, loss = line_flow(n, l, sn)
                 # with losses PyPSA limits |flow| + loss (not p0) to the capacity
                 m = (flow.abs() > 1) & (flow.abs() + loss < cap - tol(cap))
+                if l in directional:          # e.g. Øresund 1,700 MW to SE / 1,300 MW to DK2
+                    sign, forward, reverse = directional[l]
+                    m &= ((sign * flow < forward - tol(forward))
+                          & (sign * flow > -reverse + tol(reverse)))
                 part |= m
                 lo, hi = loss_slopes(n, l, flow, loss)
                 ok |= m & line_matches(price[ac], price[far], flow,
