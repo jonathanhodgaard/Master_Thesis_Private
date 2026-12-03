@@ -178,6 +178,16 @@ def panel_labels(kind, log=True):
             "shedding_hours": f"hours with\n{what}{scale}"}
 
 
+def pct_label(v, _=None):
+    """Tick label in %, keeping the decimals a tick needs: 1.25 % stays 1.25 % (rounding
+    to whole numbers printed 1.25 and 1.5 as '1 %' and '2 %')."""
+    if v == 0:
+        return "0 %"
+    if abs(v) < 1:
+        return f"{v:.2g} %"
+    return f"{v:,.2f}".rstrip("0").rstrip(".") + " %"
+
+
 def add_share_axes(axes, ref, kind, label, log=True):
     """Right-hand % axis on the last column of each row (a twin axis with the same scale
     times a constant, also symlog), as plot_duration_spread.add_share_axes."""
@@ -205,8 +215,7 @@ def add_share_axes(axes, ref, kind, label, log=True):
             tw.set_yscale("symlog", linthresh=LINTHRESH[col] * k, linscale=0.5)
         lo, hi = ax.get_ylim()
         tw.set_ylim(lo * k, hi * k)
-        tw.yaxis.set_major_formatter(plt.FuncFormatter(
-            lambda v, _: f"{v:,.0f} %" if v >= 1 or v == 0 else f"{v:.2g} %"))
+        tw.yaxis.set_major_formatter(plt.FuncFormatter(pct_label))
         tw.tick_params(labelsize=8)
         tw.set_ylabel(text, fontsize=8)
         tw.spines["top"].set_visible(False)
