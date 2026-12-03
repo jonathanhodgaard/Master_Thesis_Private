@@ -26,7 +26,8 @@ variant, read from its no-outage network of the reference weather year:
   energy           % of DK2 annual electricity demand (reference year, no outage)
   hours            % of the year
 A second figure per variant shows only the reference and plotting.duration_spread.
-focus_case (default se_de_dk1 = all three cables out), with wider columns.
+focus_case (default se_de_dk1 = all three cables out), with wider columns. Every figure
+is also written with linear y-axes (suffix _linear), easier to read off than symlog.
 
 Metrics are cached in the CSV below; a network is only reloaded when it is new or its file
 changed. Run from the repository root, config files merged in order (common file first)::
@@ -36,6 +37,7 @@ changed. Run from the repository root, config files merged in order (common file
 Output: {output_root}/{campaign}/plots/duration_spread/
     duration_spread_<label>_<variant>.png
     duration_spread_<label>_<variant>_<focus_case>.png     reference + focus case only
+    ..._linear.png                       the same two figures with linear y-axes
     duration_spread_<label>.csv     one row per variant, weather year, case and duration
     duration_spread_<label>_references.csv     the 100 % values of the right-hand axes
 """
@@ -158,7 +160,7 @@ def references(t, reference, region, noise, cache_csv):
     return out
 
 
-def add_share_axes(axes, ref, label):
+def add_share_axes(axes, ref, label, log=True):
     """Right-hand % axis on the last column of each row. ref = (firm MW, demand MWh, year
     hours, weather year). A twin axis with the same scale times a constant (also symlog:
     the linear threshold is scaled too), so its ticks sit exactly on the left values."""
@@ -176,7 +178,7 @@ def add_share_axes(axes, ref, label):
             continue
         ax = axes[i, -1]
         tw = ax.twinx()
-        if col in LINTHRESH:
+        if log and col in LINTHRESH:
             tw.set_yscale("symlog", linthresh=LINTHRESH[col] * k, linscale=0.5)
         lo, hi = ax.get_ylim()
         tw.set_ylim(lo * k, hi * k)
@@ -188,9 +190,10 @@ def add_share_axes(axes, ref, label):
 
 
 def plot_variant(t, years, cases, durations, labels, title, share_ref=None, label="DK2",
-                 col_width=2.15):
+                 col_width=2.15, log=True):
     """t: rows of one variant. years: reference first. cases: BASE first.
-    share_ref: reference values for the right-hand % axes (see add_share_axes), None = none."""
+    share_ref: reference values for the right-hand % axes (see add_share_axes), None = none.
+    log=False: linear y-axes on every row (no symlog)."""
     colors = {y: YEAR_COLORS[i % len(YEAR_COLORS)] for i, y in enumerate(years)}
     order = sorted(years)
     offset = {y: (order.index(y) - (len(years) - 1) / 2) * 0.09 for y in years}
@@ -223,7 +226,7 @@ def plot_variant(t, years, cases, durations, labels, title, share_ref=None, labe
                            s=26, color=colors[year], zorder=3, clip_on=False,
                            edgecolor="white", lw=0.7,
                            label=f"{year} (reference)" if ref else year)
-            if col in LINTHRESH:
+            if log and col in LINTHRESH:
                 ax.set_yscale("symlog", linthresh=LINTHRESH[col], linscale=0.5)
             ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"
                                                            if v >= 1 or v == 0 else f"{v:g}"))
@@ -240,17 +243,18 @@ def plot_variant(t, years, cases, durations, labels, title, share_ref=None, labe
                               [short_label(h) for h in durations] if i == len(PANELS) - 1
                               else [""] * len(durations), fontsize=8)
             if j == 0:
-                ax.set_ylabel(ylabel, fontsize=9)
+                ax.set_ylabel(ylabel if log else ylabel.replace(", symlog", "")
+                              .replace(" (symlog)", ""), fontsize=9)
         if j == len(cases) - 1:   # shared row limits from all panels' data, set once
             for i, (col, _) in enumerate(PANELS):
                 top = float(t[col].max()) if len(t) else 0.0
-                top = (top * 2.0 if col in LINTHRESH else top * 1.08) if top > 0 else 1.0
+                top = (top * 2.0 if log and col in LINTHRESH else top * 1.08) if top > 0 else 1.0
                 axes[i, 0].set_ylim(0, max(top, 1.0))
         n_years = sub.weather_year.nunique()
         name = "no outage\n(reference)" if case == BASE else case_label(case, labels)
         axes[0, j].set_title(f"{name}\n[{n_years}/{len(years)} years]", fontsize=9)
     if share_ref is not None:
-        add_share_axes(axes, share_ref, label)
+        add_share_axes(axes, share_ref, label, log)
     handles, names = [], []
     for k, y in enumerate(years):
         solved = (t.weather_year == y).any()
@@ -296,10 +300,12 @@ def main(*config_paths):
         figures = [([BASE] + stems, "", 2.15)]
         if focus in stems:   # second figure: reference vs the focus case only, wider columns
             figures.append(([BASE, focus], f"_{focus}", 4.0))
-        for cases, suffix, width in figures:
+        for (cases, suffix, width), log in [(f, lg) for f in figures for lg in (True, False)]:
             fig = plot_variant(g, years, cases, durations, labels, title,
-                               share_ref=refs.get(variant), label=label, col_width=width)
-            png = fig_dir / f"duration_spread_{label}_{variant}{suffix}.png"
+                               share_ref=refs.get(variant), label=label, col_width=width,
+                               log=log)
+            png = fig_dir / (f"duration_spread_{label}_{variant}{suffix}"
+                             f"{'' if log else '_linear'}.png")
             fig.savefig(png, dpi=200, bbox_inches="tight")
             plt.close(fig)
             print(f"wrote {png}")
