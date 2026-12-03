@@ -7,6 +7,9 @@
   case_label      'se_de' -> 'SE + DE', 'gas_66pct' -> 'gas -66 %'
   duration_label  2160 -> '90 days'
   worst_window    the 14 days inside an event with the most load shedding
+  shedding_price_threshold
+                  1.1 x the short-run cost of the most expensive power plant in the model:
+                  an electricity price above it can only carry a load-shedding value
 """
 from pathlib import Path
 import re
@@ -124,3 +127,43 @@ def worst_window(shed, start=None, end=None, fallback=None, days=14):
     begin = pd.Timestamp(begin).floor("h")
     begin = min(max(begin, first), stop - span) if stop - first >= span else first
     return begin, min(begin + span, stop)
+
+
+ELECTRIC_CARRIERS = ["AC", "low voltage"]
+NOT_PLANTS = r"heat pump|resistive heater|battery|V2G|discharger|DC|distribution|BEV"
+
+
+def shedding_price_threshold(n, margin=1.1):
+    """(threshold EUR/MWh, name of the costliest plant): margin x the highest short-run
+    cost of any power plant (fuel -> electricity Link, or Generator on an electricity bus)
+    in the whole model. No generator can set a price above it, so a higher electricity
+    price can only come from load shedding (directly, imported, or carried by storage).
+
+    Cost per MWh of electricity = (fuel price + operating cost + CO2 cost) / efficiency,
+    at each bus's MEDIAN price over the year (robust to scarcity spikes on fuel buses).
+    Heat revenue of CHPs is not credited (a higher, safer threshold); the margin covers
+    grid losses between regions. Scales with the CO2 and fuel prices of each variant."""
+    median = n.buses_t.marginal_price.median()
+    carrier = n.buses.carrier
+    L = n.links
+    elec = carrier.index[carrier.isin(ELECTRIC_CARRIERS)]
+    plants = L.index[L.bus1.isin(elec) & ~L.bus0.isin(elec) & (L.p_nom_opt > 1)
+                     & (L.efficiency > 0) & ~L.carrier.str.contains(NOT_PLANTS)
+                     & ~L.bus0.map(carrier).fillna("").str.contains("heat")]
+    costs = {}
+    for k in plants:
+        c = median.get(L.at[k, "bus0"], 0.0) + L.at[k, "marginal_cost"]
+        for col in [c for c in L.columns if re.fullmatch(r"bus[2-9]", c)]:
+            b = L.at[k, col]
+            if isinstance(b, str) and b and carrier.get(b) == "co2":
+                c -= L.at[k, "efficiency" + col[3:]] * median.get(b, 0.0)   # CO2 price < 0
+        costs[k] = c / L.at[k, "efficiency"]
+    G = n.generators
+    gens = G.index[G.bus.isin(elec) & (G.p_nom_opt > 1)
+                   & ~G.carrier.str.contains("shedding|load", regex=True)]
+    for g in gens:
+        costs[g] = float(n.get_switchable_as_dense("Generator", "marginal_cost")[g].median())
+    if not costs:
+        raise ValueError("No power plants found for the shedding-price threshold.")
+    costliest = max(costs, key=costs.get)
+    return margin * costs[costliest], costliest

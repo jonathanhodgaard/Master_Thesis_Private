@@ -14,10 +14,18 @@ Figures (variant plotting.price_setter.variant, default disruption.default_varia
   focus  one figure per bus and weather year for plotting.price_setter.focus_hours
          (default 2160 h): only the no-outage baseline and plotting.price_setter.focus_case
          (default se_de_dk1 = all three cables out).
+  years  one figure per bus: the focus case at focus_hours, a panel per weather year
+         (reference year first), each over its own event window.
 
 Each panel: the hourly price of that bus over the event window (baseline: the same hours,
 no outage), sorted from the highest to the lowest hour; every hour is a dot coloured by its
-price-setter. The bar under each panel shows the share of those hours per price-setter.
+price-setter, on a linear axis. The bar under each panel shows the share of ALL those hours
+per price-setter. Hours at a load-shedding price are left off the curve (counted in the
+bar, and their number is written in the panel): a price at or above
+disruption_plot_helpers.shedding_price_threshold, i.e. 1.1 x the short-run cost of the most
+expensive power plant in the whole model (scales with the CO2 price: ~290 €/MWh in 2025,
+~720 €/MWh in 2035). No plant can set such a price; it comes from load shedding, directly,
+imported over a cable, or carried into a neighbouring hour by storage or flexible demand.
 
 Price-setter = a unit running PARTIALLY in that hour (neither at its lower nor at its upper
 limit): it delivers or takes the next MWh, so the price equals its marginal value. If
@@ -29,12 +37,27 @@ several are partial, the first in this order is named:
                               (a CHP's electricity price is fuel cost minus heat revenue)
   4. Curtailment (wind/solar) wind or solar curtailed: price ~0
   5. Storage                  battery / V2G charging or discharging partially
-  6. Flexible demand,         heat pumps, resistive heaters, EV charging, electrolysis
-     uncertain                partially on (their alternative sets what they pay).
-                              Uncertain: only the unit's own capacity limits are checked,
-                              not other constraints that may pin it (household heat
-                              shares, EV driving demand), so it may not be free to adjust.
+  6. Demand side (no          no plant or cable is partial; district-heating heat pumps and
+     producer at the margin)  resistive heaters, EV charging or electrolysis are partially on
+                              and absorb the last MWh: they link the electricity
+                              price to the heat price (x efficiency or COP) or to another
+                              hour. Household heaters (rural / urban decentral) are left
+                              out: they must deliver a fixed share of household heat every
+                              hour and their tanks hold minutes, so they follow the price
+                              instead of setting it. Only the units' own capacity limits are
+                              checked, not e.g. EV driving demand.
   unclear                     none of the above
+
+Partial cable: with transmission losses PyPSA limits |flow| + loss (not p0) to the line's
+capacity, so that sum is compared with the limit.
+
+Price check (CSV only, not drawn): each candidate's own marginal value is computed from the
+model's prices and compared with its bus price (1 €/MWh or 1 %). A link between its limits
+satisfies price0 + marginal cost = sum_i efficiency_i x price_i; a generator's value is
+its marginal cost; an uncongested line's two prices differ only by the marginal loss
+(tangent loss slopes). price_match = the named setter passes; strict_setter = the first
+unit in the order above that is partial AND passes. Expected to agree with the label in
+~100 % of hours (LP optimality); a gap points to a unit held by an extra constraint.
 
 AC and low voltage (LV): the two buses are joined by the distribution grid link (3 %
 losses). While that link is not at its limit in either direction they act as one market
@@ -51,8 +74,12 @@ network_solved.nc that exists. Run from the repository root, config files merged
 Output: {output_root}/{campaign}/plots/price_setter/
     price_setter_<label>_<AC|LV>_<variant>_<weather year>_<hours>h.png          main
     price_setter_<label>_<AC|LV>_<variant>_<weather year>_<hours>h_<case>.png   focus
-    price_setter_<label>_hourly.csv     price and price-setter per hour, bus and case
-    price_setter_<label>_summary.csv    hours and median price per price-setter
+    price_setter_<label>_<AC|LV>_<variant>_all_years_<hours>h_<case>.png         years
+    price_setter_<label>_hourly.csv     price, price-setter, shedding-price flag, price_match
+                                        and strict_setter per hour, bus and case
+    price_setter_<label>_summary.csv    hours, median price and % price match per price-setter
+    price_setter_<label>_price_check.csv  per bus and case: % of hours whose label passes the
+                                        price match, and % where it equals strict_setter
 """
 import re
 import sys
@@ -68,7 +95,8 @@ import pypsa
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.disruption_plot_helpers import (  # noqa: E402
-    BASE, CONFIGS, case_label, duration_label, event_cells, load_config,
+    BASE, CONFIGS, case_label, duration_label, event_cells, load_config, ordered_years,
+    shedding_price_threshold,
 )
 from scripts.outage_helpers import (  # noqa: E402
     COLOR_OVERRIDES, INTERCONNECTOR_NAMES, POWER_RULES, build_colors,
@@ -77,13 +105,17 @@ from scripts.outage_helpers import (  # noqa: E402
 DEFAULT_HOURS = [720, 2160]
 DEFAULT_FOCUS_CASE, DEFAULT_FOCUS_HOURS = "se_de_dk1", 2160
 SIDES = {"AC": "AC bus", "LV": "low-voltage bus"}
-LINTHRESH = 10.0                        # EUR/MWh: linear below, logarithmic above
 SHED, CURT, STORE, FLEX, UNCLEAR = ("Load shedding", "Curtailment (wind/solar)", "Storage",
-                                    "Flexible demand, uncertain", "unclear")
+                                    "Demand side (no producer at the margin)", "unclear")
 PLANT_ORDER = ["Oil", "Gas turbines", "Gas CHP", "Coal", "Biomass power", "Biomass CHP",
                "Waste CHP", "Nuclear", "Hydrogen", "Other"]   # most expensive first
 STORE_GROUPS = {"Battery", "EV discharging (V2G)"}
+# household heat buses (scripts/household_heat_constraints.py): fixed share of demand each
+# hour, own tank of minutes -> their heaters cannot respond to the electricity price
+HOUSEHOLD_HEAT = {"rural heat", "urban decentral heat", "residential rural heat",
+                  "residential urban decentral heat"}
 FLEX_GROUPS = {"Power-to-heat", "EV charging"}
+PRICE_TOL = 1.0   # €/MWh (or 1 % of the price, whichever is larger) for the price match
 FIXED_COLORS = {SHED: "#dd2e23", CURT: "#9ecae1", STORE: "#7f7f7f", FLEX: "#000080",
                 UNCLEAR: "#d9d9d9"}
 
@@ -95,8 +127,64 @@ def group(carrier):
     return "Other"
 
 
+def line_flow(n, l, sn):
+    """(flow, loss) of line l: PyPSA takes half the loss at each end, p0 = flow + loss/2,
+    p1 = -flow + loss/2 (loss = 0 without transmission losses)."""
+    p0, p1 = n.lines_t.p0.loc[sn, l], n.lines_t.p1.loc[sn, l]
+    return (p0 - p1) / 2, (p0 + p1).clip(lower=0.0)
+
+
+def loss_slopes(n, l, flow, loss):
+    """(lo, hi) per hour: range of the marginal loss d(loss)/d|flow| at the current flow.
+    Tangent losses (PyPSA-Eur's integer transmission_losses = number of tangents): the
+    tight tangents give the slope (two at a kink). No losses: 0. Other modes: 0 to 1.99,
+    which leaves only the sign of the price gap to check."""
+    setting = (getattr(n, "meta", {}) or {}).get("solving", {}).get("options", {}).get(
+        "transmission_losses", 0)
+    zero = pd.Series(0.0, index=flow.index)
+    if not setting:
+        return zero, zero
+    if isinstance(setting, dict) and setting.get("mode") == "tangents":
+        setting = int(setting["segments"])
+    if isinstance(setting, bool) or not isinstance(setting, int):
+        return zero, zero + 1.99
+    if "r_pu_eff" not in n.lines or not n.lines.r_pu_eff.any():
+        n.calculate_dependent_values()
+    r = n.lines.at[l, "r_pu_eff"]
+    smax = n.get_switchable_as_dense("Line", "s_max_pu").loc[flow.index, l]
+    s_nom = n.lines.at[l, "s_nom_max" if n.lines.at[l, "s_nom_extendable"] else "s_nom"]
+    big, f = smax * s_nom, flow.abs()
+    t = np.maximum(0.5, 1e-3 * loss)
+    lines = [(zero, zero)]                                   # loss >= 0
+    for k in range(1, setting + 1):
+        p_k = k / setting * big
+        lines.append((2 * r * p_k, -r * p_k ** 2))           # loss >= slope*|f| + offset
+    lo, hi = zero + np.inf, zero - np.inf
+    for slope, offset in lines:
+        tight = (loss - (slope * f + offset)).abs() <= t
+        lo, hi = lo.where(~tight, np.minimum(lo, slope)), hi.where(~tight, np.maximum(hi, slope))
+    hi = hi.where(~((loss - r * big ** 2).abs() <= t), 1.99)    # loss at its upper bound
+    none = ~np.isfinite(lo)
+    return lo.where(~none, 0.0), hi.where(~none, 1.99).clip(upper=1.99)
+
+
+def line_matches(p_ac, p_far, flow, ac_is_bus0, lo, hi):
+    """Uncongested lossy line: price_recv (1 - l/2) = price_send (1 + l/2) for a marginal
+    loss l in [lo, hi]. The gap is monotonic in l, so test both ends."""
+    p0, p1 = (p_ac, p_far) if ac_is_bus0 else (p_far, p_ac)
+    send, recv = p0.where(flow >= 0, p1), p1.where(flow >= 0, p0)
+    gap = [(recv - send) - l / 2 * (recv + send) for l in (lo, hi)]
+    t = np.maximum(PRICE_TOL, 0.01 * p_ac.abs())
+    return (np.minimum(*gap) <= t) & (np.maximum(*gap) >= -t)
+
+
 def price_setters(n, region, window):
-    """-> {"AC": DataFrame(price, setter), "LV": ...} per hour in [window[0], window[1])."""
+    """-> {"AC": DataFrame(price, setter, price_match, strict_setter), "LV": ...} per hour
+    in [window[0], window[1]).
+
+    price_match: the named setter's own marginal value, computed from the model's prices,
+    equals its bus price (within PRICE_TOL). strict_setter: the first unit in the priority
+    order that is partial AND passes that price match (unclear if none)."""
     sn = n.snapshots[(n.snapshots >= window[0]) & (n.snapshots < window[1])]
     ac = region
     lv = f"{region} low voltage"
@@ -105,6 +193,10 @@ def price_setters(n, region, window):
     pmin = n.get_switchable_as_dense("Link", "p_min_pu").loc[sn]
     pmax = n.get_switchable_as_dense("Link", "p_max_pu").loc[sn]
     p0 = n.links_t.p0.loc[sn]
+    price = n.buses_t.marginal_price.loc[sn]
+    mc_link = n.get_switchable_as_dense("Link", "marginal_cost").loc[sn]
+    mc_gen = n.get_switchable_as_dense("Generator", "marginal_cost").loc[sn]
+    ports = [c[3:] for c in L.columns if re.fullmatch(r"bus[1-9]", c)]
 
     def tol(cap):
         return np.maximum(1.0, 0.002 * np.abs(cap))
@@ -115,6 +207,31 @@ def price_setters(n, region, window):
         t = tol(np.maximum(np.abs(lo), np.abs(hi)))
         return (p0[k] > lo + t) & (p0[k] < hi - t)
 
+    def efficiency(k, port):
+        attr = "efficiency" if port == "1" else f"efficiency{port}"
+        if attr in n.links_t and k in n.links_t[attr].columns:
+            return n.links_t[attr].loc[sn, k]          # e.g. heat pump COP per hour
+        return pd.Series(float(L.at[k, attr]), index=sn)
+
+    def link_value(k, bus):
+        # a link between its limits satisfies  price0 + marginal cost = sum_i eff_i * price_i
+        # (ports 1, 2, ...); solved for the price of the port at `bus`
+        rest, own = pd.Series(0.0, index=sn), None
+        for i in ports:
+            b = L.at[k, f"bus{i}"]
+            if not isinstance(b, str) or b not in price.columns:
+                continue
+            if b == bus and own is None:
+                own = efficiency(k, i)
+            else:
+                rest += efficiency(k, i) * price[b]
+        if L.at[k, "bus0"] == bus:
+            return rest - mc_link[k]
+        return (price[L.at[k, "bus0"]] + mc_link[k] - rest) / own
+
+    def matches(bus, value):
+        return (value - price[bus]).abs() <= np.maximum(PRICE_TOL, 0.01 * price[bus].abs())
+
     # AC and LV form one market while the distribution link is below its limit both ways
     coupled = pd.Series(True, index=sn)
     for k in L.index[(L.carrier == "electricity distribution grid") & L.bus0.isin(elec)
@@ -122,76 +239,95 @@ def price_setters(n, region, window):
         cap = L.at[k, "p_nom_opt"] * pmax[k]
         coupled &= p0[k] < cap - tol(cap)
 
-    # every candidate: (label, bus, hourly partial mask), in priority order per category
+    # every candidate: (bus, partial mask, partial-and-price-match mask) per hour
     shed, cables, plants, curt, store, flex = [], [], {}, [], [], []
 
     G = n.generators[n.generators.bus.isin(elec)]
     is_shed = G.carrier.str.contains("shedding")
     p_gen = n.generators_t.p.reindex(columns=G.index, fill_value=0.0).loc[sn]
     for g in G.index[is_shed]:
-        shed.append((G.at[g, "bus"], p_gen[g] > 0.1))
+        bus, m = G.at[g, "bus"], p_gen[g] > 0.1
+        shed.append((bus, m, m & matches(bus, mc_gen[g])))
     R = G[~is_shed]
     if len(R):
         avail = n.get_switchable_as_dense("Generator", "p_max_pu").loc[sn, R.index] * R.p_nom_opt
         c = ((avail - p_gen[R.index]) > 1) & (p_gen[R.index] > 1)
         for bus in elec:
-            curt.append((bus, c.loc[:, R.bus == bus].any(axis=1)))
+            gens = R.index[R.bus == bus]
+            ok = c[gens] & pd.DataFrame({g: matches(bus, mc_gen[g]) for g in gens}, index=sn)
+            curt.append((bus, c[gens].any(axis=1), ok.any(axis=1)))
 
     for (r, far), name in INTERCONNECTOR_NAMES.items():
         if r != region:
             continue
         part = pd.Series(False, index=sn)
+        ok = pd.Series(False, index=sn)
         lines = n.lines.index[((n.lines.bus0 == ac) & (n.lines.bus1 == far))
                               | ((n.lines.bus1 == ac) & (n.lines.bus0 == far))]
         if len(lines):
             smax = n.get_switchable_as_dense("Line", "s_max_pu").loc[sn]
             for l in lines:
                 cap = n.lines.at[l, "s_nom_opt"] * smax[l]
-                f = n.lines_t.p0.loc[sn, l].abs()
-                part |= (f > 1) & (f < cap - tol(cap))
+                flow, loss = line_flow(n, l, sn)
+                # with losses PyPSA limits |flow| + loss (not p0) to the capacity
+                m = (flow.abs() > 1) & (flow.abs() + loss < cap - tol(cap))
+                part |= m
+                lo, hi = loss_slopes(n, l, flow, loss)
+                ok |= m & line_matches(price[ac], price[far], flow,
+                                       ac == n.lines.at[l, "bus0"], lo, hi)
         for k in L.index[(L.carrier == "DC") & (((L.bus0 == ac) & (L.bus1 == far))
                                                 | ((L.bus1 == ac) & (L.bus0 == far)))]:
-            cap = L.at[k, "p_nom_opt"] * pmax[k]
-            part |= (p0[k] > 1) & (p0[k] < cap - tol(cap))
-        cables.append((f"Cable: {name}", ac, part))
+            m = partial(k) & (p0[k].abs() > 1)       # either direction if p_min_pu < 0
+            part |= m
+            ok |= m & matches(ac, link_value(k, ac))
+        cables.append((f"Cable: {name}", ac, part, ok))
 
     touching = L.index[(L.bus0.isin(elec) | L.bus1.isin(elec)) & (L.p_nom_opt > 1)
                        & ~L.carrier.str.contains("DC|distribution")]
     for k in touching:
         g = group(L.at[k, "carrier"])
         bus = L.at[k, "bus1"] if L.at[k, "bus1"] in elec else L.at[k, "bus0"]
+        far = L.at[k, "bus0"] if bus == L.at[k, "bus1"] else L.at[k, "bus1"]
+        if n.buses.at[far, "carrier"] in HOUSEHOLD_HEAT:
+            continue                   # household heaters follow fixed heat shares: price-takers
         m = partial(k)
+        item = (bus, m, m & matches(bus, link_value(k, bus)))
         if g in STORE_GROUPS:
-            store.append((bus, m))
+            store.append(item)
         elif g in FLEX_GROUPS or L.at[k, "bus0"] in elec:
-            flex.append((bus, m))      # takes electricity: heat pumps, chargers, electrolysis
+            flex.append(item)          # takes electricity: heat pumps, chargers, electrolysis
         else:                          # delivers electricity: plants, CHPs, fuel cells
-            plants.setdefault(g, []).append((bus, m))
+            plants.setdefault(g, []).append(item)
 
-    price = n.buses_t.marginal_price.loc[sn]
     out = {}
     for side, own in (("AC", ac), ("LV", lv)):
         def here(bus):
             return pd.Series(True, index=sn) if bus == own else coupled
 
         setter = pd.Series("", index=sn, dtype=object)
+        strict = pd.Series("", index=sn, dtype=object)
+        matched = pd.Series(False, index=sn)
 
-        def assign(mask, label):
-            m = mask & (setter == "")
-            setter[m] = label
+        def assign(label, bus, m, ok):
+            h = here(bus)
+            setter[m & h & (setter == "")] = label
+            matched[(setter == label) & ok & h] = True   # any unit of that label matches
+            strict[ok & h & (strict == "")] = label
 
-        for bus, m in shed:
-            assign(m & here(bus), SHED)
-        for label, bus, m in cables:
-            assign(m & here(bus), label)
+        for bus, m, ok in shed:
+            assign(SHED, bus, m, ok)
+        for label, bus, m, ok in cables:
+            assign(label, bus, m, ok)
         for g in PLANT_ORDER + sorted(set(plants) - set(PLANT_ORDER)):
-            for bus, m in plants.get(g, []):
-                assign(m & here(bus), g)
+            for bus, m, ok in plants.get(g, []):
+                assign(g, bus, m, ok)
         for label, items in ((CURT, curt), (STORE, store), (FLEX, flex)):
-            for bus, m in items:
-                assign(m & here(bus), label)
+            for bus, m, ok in items:
+                assign(label, bus, m, ok)
         setter[setter == ""] = UNCLEAR
-        out[side] = pd.DataFrame({"price": price[own], "setter": setter})
+        strict[strict == ""] = UNCLEAR
+        out[side] = pd.DataFrame({"price": price[own], "setter": setter,
+                                  "price_match": matched, "strict_setter": strict})
     return out
 
 
@@ -222,7 +358,6 @@ def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols):
         bar = fig.add_subplot(gs[2 * r + 1, c])
         first = first or ax
         ax.set_title(case_label(case, labels), fontsize=9)
-        ax.set_yscale("symlog", linthresh=LINTHRESH, linscale=0.4)
         ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda y, _: f"{y:,.0f}"))
         ax.grid(color="#e0e0e0", lw=0.5)
         ax.set_axisbelow(True)
@@ -244,12 +379,19 @@ def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols):
                     va="center", color="#8a8a8a")
             continue
         d = cells[case].sort_values("price", ascending=False, kind="mergesort").reset_index(drop=True)
+        # hours at load-shedding prices stay in the bar but not on the (linear) curve
+        threshold = float(d["threshold"].iat[0]) if "threshold" in d and len(d) else np.inf
+        hidden = d.price >= threshold
         for s in present:
-            sub = d[d.setter == s]
+            sub = d[(d.setter == s) & ~hidden]
             if not sub.empty:
                 ax.scatter(sub.index, sub.price, s=4, lw=0, zorder=3,
                            color=colors.get(s, "#9e9e9e"))
-        ax.text(0.98, 0.95, xlabel, transform=ax.transAxes, ha="right", va="top",
+        note = xlabel
+        if hidden.any():
+            note += (f"\n{int(hidden.sum())} h at load-shedding prices\n"
+                     f"(≥ {threshold:,.0f} €/MWh) not shown")
+        ax.text(0.98, 0.95, note, transform=ax.transAxes, ha="right", va="top",
                 fontsize=6.5, color="#6b6b6b")
         counts = d.setter.value_counts()
         share = counts / counts.sum() * 100 if counts.sum() else counts
@@ -265,7 +407,8 @@ def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols):
                          color="white" if s not in (CURT, UNCLEAR) else "#333333")
             left += w
         bar.set_ylim(-0.5, 0.5)
-    first.set_ylim(bottom=0)
+    low = min([0.0] + [float(d.price.min()) for d in cells.values() if len(d)])
+    first.set_ylim(bottom=low)
     fig.suptitle(title, fontsize=10)
     handles = [plt.Line2D([], [], marker="o", ls="", ms=6, color=colors.get(s, "#9e9e9e"),
                           label=s) for s in present]
@@ -294,6 +437,7 @@ def main(*config_paths):
     fig_dir.mkdir(parents=True, exist_ok=True)
 
     hourly, colors = [], dict(FIXED_COLORS)
+    by_year, year_titles = {"AC": {}, "LV": {}}, {}
     for cell in event_cells(cfg):
         if cell["variant"] != variant or cell["hours"] not in durations:
             continue
@@ -308,7 +452,11 @@ def main(*config_paths):
             colors.update({g: bc[g] for g in PLANT_ORDER if g in bc})
             colors.update({f"Cable: {name}": COLOR_OVERRIDES.get(name, "#5e3c99")
                            for name in INTERCONNECTOR_NAMES.values()})
+            threshold, costliest = shedding_price_threshold(n)
+            print(f"  load-shedding price threshold {threshold:,.0f} €/MWh "
+                  f"(1.1 x costliest plant: {costliest})")
             for side, d in price_setters(n, region, (cell["start"], cell["end"])).items():
+                d["threshold"] = threshold
                 cells[side][case] = d
                 hourly.append(d.assign(bus=side, variant=cell["variant"],
                                        weather_year=cell["year"],
@@ -330,17 +478,49 @@ def main(*config_paths):
                 fig = plot_panels(cells[side], [BASE, focus_case], labels, colors, title,
                                   ylabel, xlabel, ncols=2)
                 save(fig, fig_dir / (stem.format(side=side) + f"_{focus_case}.png"))
+                if focus_case in cells[side]:
+                    by_year[side][cell["year"]] = cells[side][focus_case]
+                    year_titles[cell["year"]] = (f"weather {cell['year']}\n"
+                                                 f"{cell['start']:%d %b} – {cell['end']:%d %b}")
+
+    # focus case across weather years: one panel per year (reference year first)
+    if by_year["AC"]:
+        years = [str(y) for y in ordered_years(cfg)]
+        for side, bus_name in SIDES.items():
+            title = (f"Price-setter on the {label} {bus_name} – {variant}, "
+                     f"{case_label(focus_case, labels)} out, {duration_label(focus_hours)}, "
+                     "every weather year (model calendar)")
+            fig = plot_panels(by_year[side], years, year_titles, colors, title,
+                              f"price {label} {side} (€/MWh)",
+                              "event hours,\nhighest price first", ncols=len(years))
+            save(fig, fig_dir / (f"price_setter_{label}_{side}_{variant}_all_years_"
+                                 f"{focus_hours}h_{focus_case}.png"))
 
     if hourly:
         keys = ["bus", "variant", "weather_year", "duration_hours", "case"]
         h = pd.concat(hourly).rename_axis("model_snapshot").reset_index()
-        h[keys + ["model_snapshot", "price", "setter"]].to_csv(
+        h["shedding_price"] = h.price >= h.threshold
+        h["same_as_strict"] = h.setter == h.strict_setter
+        h[keys + ["model_snapshot", "price", "setter", "shedding_price", "price_match",
+                  "strict_setter"]].to_csv(
             fig_dir / f"price_setter_{label}_hourly.csv", index=False, float_format="%.2f")
         s = (h.groupby(keys + ["setter"])
-             .agg(hours=("price", "size"), median_price=("price", "median"))
+             .agg(hours=("price", "size"), median_price=("price", "median"),
+                  price_match_pct=("price_match", "mean"))
              .reset_index())
+        s["price_match_pct"] *= 100
         s.to_csv(fig_dir / f"price_setter_{label}_summary.csv", index=False, float_format="%.1f")
         print(s.to_string(index=False))
+        # check: partial-only label vs. partial AND price match, per bus and case
+        a = (h.groupby(keys)
+             .agg(hours=("price", "size"), price_match_pct=("price_match", "mean"),
+                  same_as_strict_pct=("same_as_strict", "mean"))
+             .reset_index())
+        a[["price_match_pct", "same_as_strict_pct"]] *= 100
+        a.to_csv(fig_dir / f"price_setter_{label}_price_check.csv", index=False,
+                 float_format="%.1f")
+        print("\nprice check (% of event hours):")
+        print(a.to_string(index=False))
 
 
 if __name__ == "__main__":

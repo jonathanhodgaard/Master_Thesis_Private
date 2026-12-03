@@ -22,9 +22,12 @@ batteries), heat for CHPs, fuel, CO2, minus the operating cost. Capital costs ar
 (they are the same in every case and cancel in the comparison). Batteries: electricity
 discharged minus electricity charged.
 
-Scarcity hours: where an electricity price is at or above plotting.generator_profit.
-scarcity_price (default 1,000 €/MWh) it carries the load-shedding value (DK2 sheds, or
-storage / heat carries the shedding value into a neighbouring hour). The price is then
+Scarcity hours: where an electricity price is at or above the load-shedding price
+threshold of that network (disruption_plot_helpers.shedding_price_threshold: 1.1 x the
+short-run cost of the most expensive power plant in the whole model, ~290 €/MWh in 2025,
+~720 €/MWh in 2035; the same rule as the price-setter plot) it carries the load-shedding
+value: no plant can set such a price, so it comes from DK2 shedding, an imported shortage,
+or storage / heat carrying the shedding value into a neighbouring hour. The price is then
 replaced by the short-run cost of the MOST EXPENSIVE DK2 plant running in that hour (in
 those hours every plant runs flat out, so the last one dispatched is the marginal
 technology):
@@ -61,11 +64,11 @@ from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.disruption_plot_helpers import (  # noqa: E402
     BASE, CONFIGS, case_label, duration_label, event_cells, load_config,
+    shedding_price_threshold,
 )
 from scripts.outage_helpers import POWER_RULES  # noqa: E402
 
 DEFAULT_HOURS = [720, 2160]
-DEFAULT_SCARCITY = 1000.0
 DEFAULT_MIN_BASE = 1.0          # k€/MW: smallest no-outage profit for which % is shown
 ROW_ORDER = ["Offshore wind", "Onshore wind", "Solar", "Rooftop solar", "Hydro", "Nuclear",
              "Waste CHP", "Biomass CHP", "Biomass power", "Gas CHP", "Coal", "Gas turbines",
@@ -250,7 +253,6 @@ def main(*config_paths):
     labels = plotting.get("case_labels") or {}
     variant = str(opts.get("variant") or cfg.get("default_variant", "2025"))
     durations = [int(h) for h in (opts.get("duration_hours") or DEFAULT_HOURS)]
-    scarcity = float(opts.get("scarcity_price", DEFAULT_SCARCITY))
     min_base = float(opts.get("min_base_keur_per_mw", DEFAULT_MIN_BASE))
     fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "generator_profit"
     fig_dir.mkdir(parents=True, exist_ok=True)
@@ -263,19 +265,22 @@ def main(*config_paths):
         if not base_path.exists():
             print(f"no baseline, skipped: {base_path}")
             continue
-        data, scarce = {}, {}
+        data, scarce, thresholds = {}, {}, {}
         for case, path in cell["paths"].items():
             if not path.exists():
                 print(f"not solved yet: {path}")
                 continue
             print(f"loading {path}")
             n = pypsa.Network(path)
+            scarcity, costliest = shedding_price_threshold(n)
+            print(f"  load-shedding price threshold {scarcity:,.0f} €/MWh "
+                  f"(1.1 x costliest plant: {costliest})")
             df, n_scarce, other_scarce = economics(n, region, (cell["start"], cell["end"]),
                                                    scarcity)
             if other_scarce:
                 print(f"  {other_scarce} hours with a fuel/heat/CO2 price >= {scarcity:,.0f} "
                       "€/MWh at a DK2 plant: replaced by that bus's median normal price")
-            data[case], scarce[case] = df, n_scarce
+            data[case], scarce[case], thresholds[case] = df, n_scarce, scarcity
             del n
 
         cases = [c for c in cell["paths"] if c != BASE]
@@ -303,14 +308,18 @@ def main(*config_paths):
                                  "capacity_MW": data[case].at[tech, "capacity_MW"],
                                  "delta_keur_per_MW": table.at[tech, ("delta", case)],
                                  "delta_pct": table.at[tech, ("pct", case)],
-                                 "scarcity_hours_replaced": scarce[case]})
+                                 "scarcity_hours_replaced": scarce[case],
+                                 "shedding_threshold_EUR_per_MWh": thresholds[case]})
 
         replaced = ", ".join(f"{case_label(c, labels)} {scarce[c]}" for c in cases
                              if scarce.get(c))
+        lo, hi = min(thresholds.values()), max(thresholds.values())
+        thr = f"{lo:,.0f}" if round(lo) == round(hi) else f"{lo:,.0f}–{hi:,.0f}"
         note = ("Short-run profit over the event hours: electricity, heat (CHPs), fuel and "
                 "CO2 at their bus prices, minus operating cost; no capital costs.\n"
-                f"Hours with an electricity price ≥ {scarcity:,.0f} €/MWh (load-shedding "
-                "value) are priced at the cost of the most expensive DK2 plant running"
+                f"Hours with an electricity price ≥ {thr} €/MWh (load-shedding value: "
+                "1.1 × the most expensive plant in the model) are priced at the cost of the "
+                "most expensive DK2 plant running"
                 + (f" — hours replaced: {replaced}." if replaced else " (none here).")
                 + f"\n% = change relative to the no-outage profit, shown where that is "
                 f"≥ {min_base:g} k€/MW.")
