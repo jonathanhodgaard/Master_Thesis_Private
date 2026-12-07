@@ -14,8 +14,10 @@
 #                                             (PNG and SVG, no titles)
 #   spread       plot_duration_spread.py      per variant, all weather years; + reference vs all 3 out
 #   comparison   plot_duration_comparison.py  2025 vs 2035 vs 2035 + V2G
-#   weathercompare plot_weather_comparison.py paired weather-year dots + duration dots,
-#                                             all networks, isolation (fuelweathercompare: fuels)
+#   weathercompare plot_weather_comparison.py all networks: paired weather-year dots;
+#                                             linear duration plots: electricity/urban-central
+#                                             heat shedding (%), event-mean prices (EUR/MWh)
+#                                             isolation (fuelweathercompare: -100% fuels)
 #   boxes        plot_duration_boxes.py       2025, every case, duration and weather year; + reference vs all 3 out
 #   events       plot_shedding_events.py      2025, worst case only: all 3 cables out, 90 days
 #   eventcapacity plot_shedding_event_capacity.py  minimum ideal firm MW to limit
