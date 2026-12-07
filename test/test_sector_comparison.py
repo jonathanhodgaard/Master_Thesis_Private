@@ -56,7 +56,8 @@ def test_unmatched_windows_do_not_get_connectors(capsys):
 def test_saved_networks_to_both_campaign_figures_and_cache(tmp_path, monkeypatch, campaign, case):
     region = "DK0 0AC"
     snapshots = pd.date_range("2014-01-01", periods=3, freq="h")
-    variants = ["2025", "2035_wo_V2G"]
+    variants = ["2025", "2035_wo_V2G", "2035_w_V2G"]
+    years = ["2013-2014", "1965-1966", "1968-1969", "1988-1989", "2019-2020"]
     paths = {}
     for variant in variants:
         for name, shedding in [(plot.BASE, [1, 0, 0]), (case, [0, 3, 0])]:
@@ -72,16 +73,17 @@ def test_saved_networks_to_both_campaign_figures_and_cache(tmp_path, monkeypatch
             paths[variant, name] = path
     cfg = {"campaign": campaign, "output_root": str(tmp_path / "results"),
            "default_weather_year": "2013-2014", "variants": {v: {} for v in variants},
-           "weather_years": {"2013-2014": {}},
+           "weather_years": {y: {} for y in years},
            "plotting": {"sector_comparison": {"cases": [case], "duration_hours": [2]}}}
 
     def cells(config):
         for v in config["variants"]:
-            yield dict(variant=v, year="2013-2014", hours=1, start=snapshots[0], end=snapshots[1],
-                       paths={plot.BASE: paths[v, plot.BASE], case: tmp_path / "must_not_read.nc"})
-            yield dict(variant=v, year="2013-2014", hours=2, start=snapshots[0], end=snapshots[2],
-                       paths={plot.BASE: paths[v, plot.BASE], case: paths[v, case],
-                              "excluded": tmp_path / "must_not_read.nc"})
+            for y in config["weather_years"]:
+                yield dict(variant=v, year=y, hours=1, start=snapshots[0], end=snapshots[1],
+                           paths={plot.BASE: paths[v, plot.BASE], case: tmp_path / "must_not_read.nc"})
+                yield dict(variant=v, year=y, hours=2, start=snapshots[0], end=snapshots[2],
+                           paths={plot.BASE: paths[v, plot.BASE], case: paths[v, case],
+                                  "excluded": tmp_path / "must_not_read.nc"})
 
     monkeypatch.setattr(heatmap, "event_cells", cells)
     monkeypatch.setattr(plot, "load_config", lambda paths: {"disruption": cfg})
@@ -94,8 +96,34 @@ def test_saved_networks_to_both_campaign_figures_and_cache(tmp_path, monkeypatch
     assert valid.at["2035_wo_V2G", "additional_unserved_pct"] == pytest.approx(100 * 5 / 60)
     assert set(result.case) == {case}
     assert set(result.duration_hours) == {2}
-    assert len(list(directory.glob("*.png"))) == 1
-    assert len(list(directory.glob("*.svg"))) == 1
+    assert len(list(directory.glob("*.png"))) == 6
+    assert len(list(directory.glob("*.svg"))) == 6
+    combined = pd.read_csv(directory / "sector_comparison_weather_DK2.csv")
+    assert set(combined.weather_year) == set(years)
+    assert set(combined.variant.astype(str)) == set(variants)
+    assert len(combined[combined.status.eq("ok")]) == 15
     # Cached energies should render without opening any saved network again.
     monkeypatch.setattr(pypsa, "Network", lambda *a, **k: pytest.fail("cached network reloaded"))
     plot.main([])
+
+
+def test_weather_dots_show_each_year_and_keep_missing_and_no_demand_distinct():
+    variants = ["2025", "2035_wo_V2G", "2035_w_V2G"]
+    years = ["2013-2014", "1965-1966", "1968-1969", "1988-1989", "2019-2020"]
+    rows = [dict(variant=v, weather_year=y, case="se_de_dk1", sector="Electricity (all uses)",
+                 baseline_demand_MWh=100, additional_unserved_GWh=0,
+                 additional_unserved_pct=0, status="ok") for v in variants for y in years]
+    rows[0]["additional_unserved_GWh"] = -1
+    rows[1]["status"] = "not_solved"
+    rows[2]["status"] = "no_demand"
+    fig = plot.weather_dot_plot(pd.DataFrame(rows), variants, ["se_de_dk1"], years)
+    ax = fig.axes[0]
+    assert len(ax.collections) == 13
+    assert len({tuple(c.get_offsets()[0]) for c in ax.collections}) == 13
+    assert ax.get_xlim()[0] < -1
+    assert len(ax.lines) == 1  # zero reference only; no event-window connections
+    texts = " ".join(t.get_text() for t in ax.texts)
+    assert "1/5 unavailable" in texts and "1/5 no demand" in texts
+    assert len(fig.legends) == 2
+    assert [t.get_text() for t in fig.legends[1].get_texts()] == years
+    plt.close(fig)

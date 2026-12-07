@@ -11,7 +11,7 @@ no-disruption baseline, in GWh. Labels also show the extra unserved share of tha
 baseline category's event demand. Negative differences are retained. The CSV
 includes raw baseline/case shortfalls, demand, event dates and missing-data status.
 
-Defaults: reference weather year; 90 days; gas/oil/biomass -100% for fuel, complete
+Defaults: all weather years; 90 days; gas/oil/biomass -100% for fuel, complete
 isolation for interconnectors. All configured network variants are compared.
 Set plotting.sector_comparison.{duration_hours,cases,weather_years,shared_scale}
 or use the CLI overrides below. Per-panel scales are the default, as in the mockup.
@@ -27,6 +27,8 @@ Run from the repository root:
 Outputs: {output_root}/{campaign}/plots/sector_comparison/
   sector_comparison_<label>_<weather year>_<duration>h.png / .svg
   sector_comparison_<label>_<weather year>.csv
+  sector_comparison_weather_<label>_<duration>h.png / .svg
+  sector_comparison_weather_<label>.csv (all selected weather years and networks)
   cache/sector_energy_<variant>_<weather year>.csv (mtime/version checked)
 """
 import argparse
@@ -41,7 +43,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.disruption_plot_helpers import BASE, CONFIGS, case_label, load_config  # noqa: E402
+from scripts.disruption_plot_helpers import BASE, CONFIGS, case_label, load_config, ordered_years  # noqa: E402
 from scripts.plot_sector_fuel_heatmap import SECTORS, TRANSPORT, collect  # noqa: E402
 from scripts.plot_duration_comparison import network  # noqa: E402
 
@@ -191,10 +193,92 @@ def dot_plot(t, variants, cases, labels=None, shared_scale=False, reference="202
     return fig
 
 
+def weather_dot_plot(t, variants, cases, years, labels=None, shared_scale=False):
+    """One observation per network/year: colour = network, shape = weather year.
+
+    Deterministic year offsets keep coincident zeros visible. No connections or
+    per-point labels: different selected event windows are not paired experiments.
+    """
+    active = set(t.loc[t.baseline_demand_MWh.gt(0), "sector"])
+    sectors = [s for s in CATEGORIES if s in active]
+    if not sectors:
+        return None
+    ncols = min(3, len(cases))
+    nrows = (len(cases) + ncols - 1) // ncols
+    fig, axes = plt.subplots(nrows, ncols, squeeze=False,
+                            figsize=(3.1 + 4.5 * ncols, nrows * (len(sectors) + .9) + 1.8))
+    fig.set_layout_engine("none")
+    fig.subplots_adjust(left=2.65 / fig.get_figwidth(), right=.98, top=.93,
+                        bottom=1.85 / fig.get_figheight(), wspace=.28, hspace=.35)
+    offsets = np.linspace(-.27, .27, len(variants)) if len(variants) > 1 else [0]
+    year_offsets = np.linspace(-.065, .065, len(years)) if len(years) > 1 else [0]
+    limits = []
+    for panel, (ax, case) in enumerate(zip(axes.flat, cases)):
+        data = t[t.case.eq(case)]
+        for i, sector in enumerate(sectors):
+            for j, variant in enumerate(variants):
+                row = data[data.sector.eq(sector) & data.variant.eq(variant)].set_index("weather_year")
+                missing, absent = 0, 0
+                for k, year in enumerate(years):
+                    if year not in row.index or row.loc[year, "status"] in ("not_solved", "baseline_missing"):
+                        missing += 1
+                        continue
+                    record = row.loc[year]
+                    if record.status == "no_demand":
+                        absent += 1
+                        continue
+                    ax.scatter(record.additional_unserved_GWh, i + offsets[j] + year_offsets[k],
+                               color=network(variant)[1], marker=MARKERS[k % len(MARKERS)],
+                               s=28, edgecolors="white", linewidths=.4, zorder=3)
+                notes = []
+                if missing:
+                    notes.append(f"{missing}/{len(years)} unavailable")
+                if absent:
+                    notes.append(f"{absent}/{len(years)} no demand")
+                if notes:
+                    ax.text(.99, i + offsets[j], "; ".join(notes), transform=ax.get_yaxis_transform(),
+                            ha="right", va="center", fontsize=6.5, color=network(variant)[1])
+        ax.set_title(case_label(case, labels), fontsize=11, pad=12)
+        ax.set_yticks(range(len(sectors)), [DISPLAY.get(s, s) for s in sectors]
+                     if panel % ncols == 0 else [""] * len(sectors), fontsize=9)
+        ax.set_ylim(len(sectors) - .55, -.55)
+        ax.set_xlabel("Additional unserved energy during event (GWh)", fontsize=9, labelpad=9)
+        ax.axvline(0, color="#aeb8bf", lw=.7)
+        ax.grid(axis="y", color="#eceeef", lw=.7)
+        ax.set_axisbelow(True)
+        ax.tick_params(axis="y", length=0)
+        ax.xaxis.set_major_locator(plt.MaxNLocator(4))
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        valid = data.loc[data.status.eq("ok"), "additional_unserved_GWh"].dropna()
+        low, high = min(0, valid.min()) if len(valid) else 0, max(0, valid.max()) if len(valid) else 0
+        span = high - low or 1
+        limits.append((low - .08 * span, high + .18 * span))
+    for ax in list(axes.flat)[len(cases):]:
+        ax.set_visible(False)
+    for ax, limit in zip(axes.flat, limits):
+        ax.set_xlim((min(lo for lo, hi in limits), max(hi for lo, hi in limits)) if shared_scale else limit)
+    networks = [Line2D([], [], color=network(v)[1], marker="o", ls="", label=network(v)[0]) for v in variants]
+    weather = [Line2D([], [], color="#65717b", marker=MARKERS[k % len(MARKERS)], ls="", label=y)
+               for k, y in enumerate(years)]
+    fig.legend(handles=networks, loc="lower center", bbox_to_anchor=(.57, .105),
+               ncol=len(variants), frameon=False, fontsize=9)
+    fig.legend(handles=weather, loc="lower center", bbox_to_anchor=(.57, .05),
+               ncol=min(5, len(years)), frameon=False, fontsize=8)
+    note = "Each dot: one network and weather year; change from its own no-disruption baseline."
+    note += " Event windows may differ; points not connected."
+    if len(cases) > 1 and not shared_scale:
+        note += " Panel-specific scales."
+    fig.text(.02, .005, note, fontsize=7, color="#65717b", va="bottom")
+    return fig
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("configs", nargs="*", default=CONFIGS)
-    parser.add_argument("--year", help="Weather year (otherwise configured years or reference year)")
+    year_selection = parser.add_mutually_exclusive_group()
+    year_selection.add_argument("--year", help="Select one weather year")
+    year_selection.add_argument("--all-weather-years", action="store_true", help="Use every configured weather year")
     parser.add_argument("--hours", nargs="+", type=int, help="Event durations in hours")
     parser.add_argument("--cases", nargs="+", help="Case stems, e.g. gas_100pct or se_de_dk1")
     parser.add_argument("--variants", nargs="+", help="Network variants to compare")
@@ -207,7 +291,8 @@ def main(argv=None):
     opts = plotting.get("sector_comparison") or {}
     region, label = plotting.get("region", "DK0 0AC"), plotting.get("region_label", "DK2")
     variants = args.variants or list(map(str, cfg["variants"]))
-    years = [args.year] if args.year else opts.get("weather_years", [cfg["default_weather_year"]])
+    years = (ordered_years(cfg) if args.all_weather_years else
+             [args.year] if args.year else opts.get("weather_years", ordered_years(cfg)))
     durations = args.hours or opts.get("duration_hours", [2160])
     if isinstance(durations, int):
         durations = [durations]
@@ -218,6 +303,7 @@ def main(argv=None):
     reference = "2025" if "2025" in variants else variants[0]
     directory = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "sector_comparison"
     (directory / "cache").mkdir(parents=True, exist_ok=True)
+    all_tables = []
     for year in years:
         if year not in cfg["weather_years"]:
             raise ValueError(f"Unknown weather year: {year}")
@@ -233,6 +319,7 @@ def main(argv=None):
             print(f"no sector comparison data for {year}")
             continue
         table = pd.DataFrame(rows)
+        all_tables.append(table)
         table.to_csv(directory / f"sector_comparison_{label}_{year}.csv", index=False)
         for hours in durations:
             data = table[table.duration_hours.eq(hours)]
@@ -247,6 +334,22 @@ def main(argv=None):
                 continue
             for suffix in ("png", "svg"):
                 path = directory / f"sector_comparison_{label}_{year}_{hours}h.{suffix}"
+                fig.savefig(path, dpi=200, bbox_inches="tight")
+                print(f"wrote {path}")
+            plt.close(fig)
+    if all_tables:
+        combined = pd.concat(all_tables, ignore_index=True)
+        combined.to_csv(directory / f"sector_comparison_weather_{label}.csv", index=False)
+        for hours in durations:
+            data = combined[combined.duration_hours.eq(hours)]
+            if data.empty:
+                continue
+            fig = weather_dot_plot(data, variants, cases, years, plotting.get("case_labels"),
+                                   args.shared_scale or opts.get("shared_scale", False))
+            if fig is None:
+                continue
+            for suffix in ("png", "svg"):
+                path = directory / f"sector_comparison_weather_{label}_{hours}h.{suffix}"
                 fig.savefig(path, dpi=200, bbox_inches="tight")
                 print(f"wrote {path}")
             plt.close(fig)

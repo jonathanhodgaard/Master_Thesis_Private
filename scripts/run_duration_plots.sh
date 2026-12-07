@@ -34,7 +34,8 @@
 #                                             MW per technology and case (heatmap)
 #   sector       plot_sector_fuel_heatmap.py  fuel campaign, every variant, 2013-2014
 #   sectorcompare plot_sector_comparison.py  interconnector sector dots: 2025 vs both 2035,
-#                                             all cables out, 90 days, reference weather
+#                                             all cables out, 90 days, ALL weather years;
+#                                             + combined dots (network colour, weather shape)
 #   fuelsectorcompare plot_sector_comparison.py  same comparison for gas/oil/biomass -100%
 #   fueltable    plot_fuel_shedding_table.py  fuel campaign, fuel cases x durations, per
 #                                             variant/year: electricity + urban-central heat;
@@ -125,8 +126,8 @@ for step in "${steps[@]}"; do
     spare)        run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" ;;
     setter)       run setter "$PY" scripts/plot_price_setter.py "${IC[@]}" ;;
     profit)       run profit "$PY" scripts/plot_generator_profit.py "${IC[@]}" ;;
-    sectorcompare) run sectorcompare "$PY" scripts/plot_sector_comparison.py "${IC[@]}" --year "$DISPATCH_YEAR" ;;
-    fuelsectorcompare) run fuelsectorcompare "$PY" scripts/plot_sector_comparison.py "${FUEL[@]}" --year "$DISPATCH_YEAR" ;;
+    sectorcompare) run sectorcompare "$PY" scripts/plot_sector_comparison.py "${IC[@]}" --all-weather-years ;;
+    fuelsectorcompare) run fuelsectorcompare "$PY" scripts/plot_sector_comparison.py "${FUEL[@]}" --all-weather-years ;;
     sector)
       for v in $variants; do
         run sector "$PY" scripts/plot_sector_fuel_heatmap.py "${FUEL[@]}" --variant "$v" --year "$DISPATCH_YEAR"

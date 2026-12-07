@@ -19,6 +19,10 @@ Plots: one step curve per weather year, plus the capacity sufficient across all
 SOLVED weather years. Each integer target from zero to the longest original event
 is evaluated exactly (no arbitrary MW grid). Target-hours versus minimum firm MW.
 Fuel campaigns also support district heat, reported in MW of heat, not electricity.
+Electricity figures also show additional MW as a percentage of the variant's
+installed DK2 firm electricity capacity in its no-disruption reference network,
+using the same definition as the duration spread and box plots (including battery
+power, excluding wind, solar, interconnectors and V2G).
 
 Defaults follow plotting.shedding_events / fuel_shedding_events (90 days, isolation
 or -100% fuel cases); plotting.shedding_event_capacity overrides cases, duration_hours
@@ -47,6 +51,7 @@ from scripts.disruption_plot_helpers import (  # noqa: E402
 )
 from scripts.plot_duration_boxes import collect as collect_electricity  # noqa: E402
 from scripts.plot_fuel_duration_boxes import collect as collect_fuel  # noqa: E402
+from scripts.plot_duration_spread import references as capacity_references, pct_label  # noqa: E402
 
 
 def consecutive_blocks(hourly, noise):
@@ -154,10 +159,11 @@ def requirement_table(runs, hourly, case, hours, kind, noise):
                                     solved_weather_years=len(blocks))
 
 
-def capacity_plot(table, years, colors, title, kind):
+def capacity_plot(table, years, colors, title, kind, firm=None, label="DK2"):
     fig, ax = plt.subplots(figsize=(9, 5.1))
     fig.set_layout_engine("none")
-    fig.subplots_adjust(left=.12, right=.98, top=.9, bottom=.29)
+    has_firm_axis = kind == "electricity" and firm is not None and np.isfinite(firm) and firm > 0
+    fig.subplots_adjust(left=.12, right=.86 if has_firm_axis else .98, top=.9, bottom=.29)
     for year in years:
         data = table[table.weather_year.eq(year)].sort_values("target_max_hours")
         if data.empty:
@@ -183,6 +189,11 @@ def capacity_plot(table, years, colors, title, kind):
     ax.set_axisbelow(True)
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
+    if has_firm_axis:
+        right = ax.secondary_yaxis("right", functions=(lambda mw: mw * 100 / firm,
+                                                       lambda pct: pct * firm / 100))
+        right.yaxis.set_major_formatter(plt.FuncFormatter(pct_label))
+        right.set_ylabel(f"% of installed {label} firm capacity\n(100 % = {firm:,.0f} MW)", fontsize=9)
     if maximum == 0:
         ax.text(.5, .5, "No shedding in solved years", transform=ax.transAxes,
                 ha="center", va="center", color="#65717b")
@@ -233,6 +244,11 @@ def main(argv=None):
         return
     runs.to_csv(f"{cache}_runs.csv", index=False)
     hourly.to_csv(f"{cache}_hourly.csv", index=False)
+    refs = capacity_references(runs.assign(variant=variant), years[0], region, noise,
+                               directory / f"shedding_event_capacity_{label}_{variant}_references.csv")
+    firm = refs.get(variant, (None,))[0]
+    if firm is None or not np.isfinite(firm) or firm <= 0:
+        print("installed firm electricity capacity unavailable; omitting percentage axis")
     tables = []
     for hours in durations:
         for case in cases:
@@ -243,12 +259,17 @@ def main(argv=None):
                     continue
                 table = table.assign(variant=variant, noise_threshold_MW=noise,
                                      expected_weather_years=len(years))
+                if kind == "electricity":
+                    table["installed_firm_capacity_MW"] = firm
+                    table["minimum_capacity_pct_of_installed_firm"] = (
+                        100 * table.minimum_capacity_MW / firm
+                        if firm is not None and np.isfinite(firm) and firm > 0 else np.nan)
                 tables.append(table)
                 solved = int(table.solved_weather_years.iloc[0])
                 title = (f"{case_label(case, opts.get('case_labels'))}, {duration_label(hours)}, "
                          f"{label} {kind.replace('_', ' ')}, {variant} "
                          f"[{solved}/{len(years)} weather years solved]")
-                fig = capacity_plot(table, years, colors, title, kind)
+                fig = capacity_plot(table, years, colors, title, kind, firm=firm, label=label)
                 stem = f"shedding_event_capacity_{label}_{kind}_{variant}_{case}_{hours}h"
                 for suffix in ("png", "svg"):
                     path = directory / f"{stem}.{suffix}"

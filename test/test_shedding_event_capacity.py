@@ -65,6 +65,7 @@ def test_pipeline_includes_solved_zero_year_and_excludes_missing_year(tmp_path, 
     monkeypatch.setattr(plot, "load_config", lambda paths: {"disruption": cfg})
     monkeypatch.setattr(plot, "collect_electricity", lambda *a: (runs, hourly))
     monkeypatch.setattr(plot, "collect_fuel", lambda *a: (runs, hourly))
+    monkeypatch.setattr(plot, "capacity_references", lambda *a: {"2025": (1000., 0, 0)})
     plot.main([])
     directory = tmp_path / campaign / "plots/shedding_event_capacity"
     table = pd.read_csv(directory / "shedding_event_capacity_DK2_2025.csv")
@@ -75,5 +76,25 @@ def test_pipeline_includes_solved_zero_year_and_excludes_missing_year(tmp_path, 
     assert (table.remaining_longest_hours <= table.target_max_hours).all()
     envelope = table[table.weather_year.eq("all_solved_years") & table.kind.eq("electricity")]
     assert envelope.minimum_capacity_MW.tolist() == pytest.approx([79.9, 79.9, 4.9, 4.9, 0])
+    assert envelope.minimum_capacity_pct_of_installed_firm.tolist() == pytest.approx([7.99, 7.99, .49, .49, 0])
     assert len(list(directory.glob("*.png"))) == (2 if campaign == "fuel" else 1)
     assert len(list(directory.glob("*.svg"))) == (2 if campaign == "fuel" else 1)
+
+
+def test_installed_firm_axis_conversion_and_heat_exclusion():
+    table = pd.DataFrame(dict(weather_year=["all_solved_years"] * 2,
+                              target_max_hours=[0, 1], minimum_capacity_MW=[600, 0]))
+    fig = plot.capacity_plot(table, [], {}, "", "electricity", firm=2000)
+    ax = fig.axes[0]
+    fig.canvas.draw()
+    right = ax.child_axes[0]
+    assert right.get_ylim() == pytest.approx(np.array(ax.get_ylim()) * .05)
+    assert "100 % = 2,000 MW" in right.get_ylabel()
+    ax.set_ylim(0, 1000)
+    fig.canvas.draw()
+    assert right.get_ylim() == pytest.approx([0, 50])
+    plot.plt.close(fig)
+    for kind, firm in [("district_heat", 2000), ("electricity", None), ("electricity", 0)]:
+        fig = plot.capacity_plot(table, [], {}, "", kind, firm=firm)
+        assert not fig.axes[0].child_axes
+        plot.plt.close(fig)
