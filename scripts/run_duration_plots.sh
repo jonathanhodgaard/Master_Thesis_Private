@@ -8,6 +8,9 @@
 #     bash scripts/run_duration_plots.sh --dry-run       print the commands only
 # Steps (in this order):
 #   table        plot_shedding_table.py       3-month outages, cases x weather years, per variant
+#   durtable     plot_shedding_duration_table.py  cases x durations, per variant, 2013-2014:
+#                                             shedding yes/no; + all 3 cables out with ENS,
+#                                             peak MW and hours with shedding
 #   spread       plot_duration_spread.py      per variant, all weather years; + reference vs all 3 out
 #   comparison   plot_duration_comparison.py  2025 vs 2035 vs 2035 + V2G
 #   boxes        plot_duration_boxes.py       2025, every case, duration and weather year; + reference vs all 3 out
@@ -35,7 +38,10 @@
 #   fuelboxes    plot_fuel_duration_boxes.py  fuel campaign, 2025: boxes of shedding in hours
 #                                             with shedding per fuel case, duration and year,
 #                                             electricity and district heat
-#   dispatch     plot_outage_dispatch.py      base cases (all variants, 2013-2014): all four
+#   fuelevents   plot_fuel_shedding_events.py fuel campaign, 2025, each fuel -100 % for 90
+#                                             days: shedding event lengths, all years
+#                                             pooled, electricity and district heat
+#   dispatch    plot_outage_dispatch.py      base cases (all variants, 2013-2014): all four
 #                                             figures; 2025 2013-2014 outage cases: dispatch
 #                                             year + zoom; 2025 worst case (all 3 cables
 #                                             out, 90 days) in every weather year: same two
@@ -53,14 +59,14 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(table spread comparison boxes events compensation spare setter profit sector fueltable fuelcomp fuelspare fuelspread fuelboxes dispatch)
+ALL_STEPS=(table durtable spread comparison boxes events compensation spare setter profit sector fueltable fuelcomp fuelspare fuelspread fuelboxes fuelevents dispatch)
 
 dry_run=false
 steps=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
-    -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
     *) if [[ " ${ALL_STEPS[*]} " == *" $arg "* ]]; then steps+=("$arg");
        else echo "Unknown step: $arg (steps: ${ALL_STEPS[*]})" >&2; exit 2; fi ;;
   esac
@@ -88,6 +94,7 @@ variants=$("$PY" -c "from scripts.disruption_plot_helpers import load_config; pr
 for step in "${steps[@]}"; do
   case "$step" in
     table)        run table "$PY" scripts/plot_shedding_table.py "${IC[@]}" ;;
+    durtable)     run durtable "$PY" scripts/plot_shedding_duration_table.py "${IC[@]}" ;;
     spread)       run spread "$PY" scripts/plot_duration_spread.py "${IC[@]}" ;;
     comparison)   run comparison "$PY" scripts/plot_duration_comparison.py "${IC[@]}" ;;
     boxes)        run boxes "$PY" scripts/plot_duration_boxes.py "${IC[@]}" ;;
@@ -105,6 +112,7 @@ for step in "${steps[@]}"; do
     fuelspare)    run fuelspare "$PY" scripts/plot_fuel_spare_capacity.py "${FUEL[@]}" ;;
     fuelspread)   run fuelspread "$PY" scripts/plot_fuel_duration_spread.py "${FUEL[@]}" ;;
     fuelboxes)    run fuelboxes "$PY" scripts/plot_fuel_duration_boxes.py "${FUEL[@]}" ;;
+    fuelevents)   run fuelevents "$PY" scripts/plot_fuel_shedding_events.py "${FUEL[@]}" ;;
     dispatch)
       for v in $variants; do   # no-outage base case: all four figures
         net="$root/base_cases/$v/$DISPATCH_YEAR/base_weather/network_solved.nc"

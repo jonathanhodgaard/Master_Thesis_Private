@@ -8,8 +8,9 @@ disruption.default_variant (2025). A shedding event = a run of consecutive hours
 electricity load shedding (above plotting.shed_noise_mw) anywhere in the whole simulated
 year; any hour without shedding ends it. Two panels, x = event length (hours):
   top     share of the case's shedding hours that fall in events of that length,
-          stacked by weather year (all years pooled = 100 %); right axis, black dots:
-          number of events of that length, all years pooled
+          stacked by weather year (all years pooled = 100 %); the number above each bar
+          is the number of events of that length, all years pooled
+          weather-year legend below the figure
   bottom  one dot per event: peak missing capacity in the event (MW)
 Cases: plotting.shedding_events.cases (default se_de_dk1 = all three cables out).
 Outage durations: plotting.shedding_events.duration_hours (default 2160 h = 90 days).
@@ -80,12 +81,14 @@ def length_bins(max_len):
     return np.array(sorted({e for e in edges if e <= max_len} | {max_len + 1}))
 
 
-def events_plot(ev, years, colors, max_len, max_share, max_count, max_peak, title):
+def events_plot(ev, years, colors, max_len, max_share, max_peak, title, what="load shedding",
+                peak_label="peak missing capacity\nin the event (MW)"):
     """Two panels, all weather years pooled, x = event length (h):
     top    = share of the case's shedding hours in events of that length, stacked by year
              (events up to LINEAR_MAX h: one bar per hour; longer: binned, log x-axis);
-             black dots on the right axis = number of events in that length bin, all years
+             number above a bar = events in that length bin, all years
     bottom = one dot per event: peak missing MW
+    legend (weather years) below the figure
     """
     total_h = ev.length_h.sum()
     edges = length_bins(max_len)
@@ -112,28 +115,25 @@ def events_plot(ev, years, colors, max_len, max_share, max_count, max_peak, titl
         ax2.scatter(x, e.peak_MW, s=26, color=colors[year], alpha=0.8, edgecolor="white",
                     lw=0.6, zorder=3)
     counts = np.histogram(ev.length_h, bins=edges)[0]
-    if log:   # dot at the middle of the bar (bars span 90 % of their bin, log axis)
+    if log:   # middle of the bar (bars span 90 % of their bin, log axis)
         x_mid = np.sqrt(edges[:-1] * (edges[:-1] + np.diff(edges) * 0.9))
     else:
         x_mid = edges[:-1].astype(float)
-    ax1b = ax1.twinx()
-    keep = counts > 0
-    ax1b.plot(x_mid[keep], counts[keep], "o", color="black", ms=5, zorder=4)
-    ax1b.set_ylabel("number of events")
-    ax1b.set_ylim(0, max_count * 1.1)
-    ax1b.yaxis.set_major_locator(MaxNLocator(integer=True))
-    ax1b.spines["top"].set_visible(False)
+    for x, top, n in zip(x_mid, bottom, counts):   # number of events above each bar
+        if n > 0:
+            ax1.annotate(f"{n:,}", (x, top), xytext=(0, 2), textcoords="offset points",
+                         ha="center", va="bottom", fontsize=7.5, color="#1a1a1a")
     if ev.empty:
         for ax in (ax1, ax2):
-            ax.text(0.5, 0.5, "no load shedding in any weather year", transform=ax.transAxes,
+            ax.text(0.5, 0.5, f"no {what} in any weather year", transform=ax.transAxes,
                     ha="center", va="center", color="#8a8a8a")
-    else:
-        ax1.text(0.99, 0.95, f"{len(ev)} events, {int(total_h):,} h of shedding\n"
-                 f"{ev.weather_year.nunique()} weather year(s) with shedding, pooled",
-                 transform=ax1.transAxes, ha="right", va="top", fontsize=9)
+    else:   # summary under the title, so it never sits on the bars
+        title += (f"\n{len(ev)} events, {int(total_h):,} h of shedding, "
+                  f"{ev.weather_year.nunique()} weather year(s) with shedding, pooled; "
+                  "number above a bar = events of that length (all years)")
     ax1.set_ylabel("share of shedding hours\n(%)")
-    ax1.set_ylim(0, max_share * 1.1)
-    ax2.set_ylabel("peak missing capacity\nin the event (MW)")
+    ax1.set_ylim(0, max_share * 1.18)   # room for the event counts above the bars
+    ax2.set_ylabel(peak_label)
     ax2.set_ylim(0, max_peak * 1.1)
     ax2.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"))
     if log:
@@ -143,10 +143,10 @@ def events_plot(ev, years, colors, max_len, max_share, max_count, max_peak, titl
         ax2.set_xticks(ticks, [f"{t:,}" for t in ticks])
         ax2.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
         ax2.set_xlim(0.9, edges[-1] * 1.05)
-        ax2.set_xlabel("event length (consecutive hours with load shedding, log scale; "
+        ax2.set_xlabel(f"event length (consecutive hours with {what}, log scale; "
                        "bars: grouped lengths)")
     else:
-        ax2.set_xlabel("event length (consecutive hours with load shedding)")
+        ax2.set_xlabel(f"event length (consecutive hours with {what})")
         if max_len <= 30:
             ax2.set_xticks(edges[:-1])
         else:
@@ -158,9 +158,8 @@ def events_plot(ev, years, colors, max_len, max_share, max_count, max_peak, titl
         for sp in ("top", "right"):
             ax.spines[sp].set_visible(False)
     handles = [plt.Rectangle((0, 0), 1, 1, color=colors[y]) for y in years]
-    handles.append(plt.Line2D([], [], marker="o", ls="", color="black", ms=5))
-    ax1.legend(handles, list(years) + ["number of events\n(all years)"], loc="upper left", frameon=False, fontsize=9,
-               title="weather year", title_fontsize=9)
+    fig.legend(handles, list(years), loc="outside lower center", ncol=min(len(years), 7),
+               frameon=False, fontsize=9, title="weather year", title_fontsize=9)
     ax1.set_title(title, fontsize=10)
     return fig
 
@@ -208,8 +207,6 @@ def main(*config_paths):
         max_share = max([1.0] + [
             float(np.histogram(g.length_h, bins=edges, weights=g.length_h)[0].max()
                   / g.length_h.sum() * 100) for _, g in dur.groupby("case")])
-        max_count = max([1] + [int(np.histogram(g.length_h, bins=edges)[0].max())
-                               for _, g in dur.groupby("case")])
         for case in cases:
             solved = runs[(runs.case == case) & (runs.duration_hours == hours)]
             if solved.empty:
@@ -218,8 +215,7 @@ def main(*config_paths):
             title = (f"{case_label(case, labels)}, {duration_label(hours)} outage: load-shedding "
                      f"events in {label} over the whole year, {variant} "
                      f"[{solved.weather_year.nunique()}/{len(years)} weather years solved]")
-            fig = events_plot(ev, years, colors, max_len, max_share, max_count, max_peak,
-                              title)
+            fig = events_plot(ev, years, colors, max_len, max_share, max_peak, title)
             png = fig_dir / f"shedding_events_{label}_{variant}_{case}_{hours}h.png"
             fig.savefig(png, dpi=200, bbox_inches="tight")
             plt.close(fig)
