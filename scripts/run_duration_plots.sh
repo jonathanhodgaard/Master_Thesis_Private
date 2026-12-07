@@ -32,6 +32,11 @@
 #                                             AC and LV bus (8 cases); + no outage vs all 3 out
 #   profit       plot_generator_profit.py     2025, 30/90 days, per year: change in profit per
 #                                             MW per technology and case (heatmap)
+#   fuelprofit   plot_generator_profit.py    fuel campaign, 2025, reference weather,
+#                                             30/90 days: change in profit per MW
+#   fuelsetter   plot_price_setter.py        fuel campaign, 2025, reference weather,
+#                                             30/90 days: AC/LV price setters, all fuel cases;
+#                                             + whole-year baseline vs each 100% fuel cut
 #   sector       plot_sector_fuel_heatmap.py  fuel campaign, every variant, 2013-2014
 #   sectorcompare plot_sector_comparison.py  interconnector sector dots: 2025 vs both 2035,
 #                                             all cables out, 90 days, ALL weather years;
@@ -51,6 +56,9 @@
 #   fuelspread   plot_fuel_duration_spread.py fuel campaign, every variant: shedding spread
 #                                             over weather years and durations, electricity
 #                                             and district heat (9 fuel cases)
+#   fuelcomparison plot_fuel_duration_comparison.py all networks together, all weather
+#                                             years/durations; electricity + urban-central
+#                                             heat; all cases and 100% cuts; linear/symlog
 #   fuelboxes    plot_fuel_duration_boxes.py  fuel campaign, 2025: boxes of shedding in hours
 #                                             with shedding per fuel case, duration and year,
 #                                             electricity and district heat
@@ -75,7 +83,7 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(table durtable spread comparison weathercompare boxes events eventcapacity compensation spare setter profit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
+ALL_STEPS=(table durtable spread comparison weathercompare boxes events eventcapacity compensation spare setter profit fuelsetter fuelprofit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelcomparison fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
 
 dry_run=false
 steps=()
@@ -126,6 +134,8 @@ for step in "${steps[@]}"; do
     spare)        run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" ;;
     setter)       run setter "$PY" scripts/plot_price_setter.py "${IC[@]}" ;;
     profit)       run profit "$PY" scripts/plot_generator_profit.py "${IC[@]}" ;;
+    fuelprofit)   run fuelprofit "$PY" scripts/plot_generator_profit.py "${FUEL[@]}" --variant 2025 --reference-year ;;
+    fuelsetter)   run fuelsetter "$PY" scripts/plot_price_setter.py "${FUEL[@]}" --variant 2025 --reference-year ;;
     sectorcompare) run sectorcompare "$PY" scripts/plot_sector_comparison.py "${IC[@]}" --all-weather-years ;;
     fuelsectorcompare) run fuelsectorcompare "$PY" scripts/plot_sector_comparison.py "${FUEL[@]}" --all-weather-years ;;
     sector)
@@ -139,6 +149,7 @@ for step in "${steps[@]}"; do
       done ;;
     fuelspare)    run fuelspare "$PY" scripts/plot_fuel_spare_capacity.py "${FUEL[@]}" ;;
     fuelspread)   run fuelspread "$PY" scripts/plot_fuel_duration_spread.py "${FUEL[@]}" ;;
+    fuelcomparison) run fuelcomparison "$PY" scripts/plot_fuel_duration_comparison.py "${FUEL[@]}" ;;
     fuelboxes)    run fuelboxes "$PY" scripts/plot_fuel_duration_boxes.py "${FUEL[@]}" ;;
     fuelevents)   run fuelevents "$PY" scripts/plot_fuel_shedding_events.py "${FUEL[@]}" ;;
     dispatch)

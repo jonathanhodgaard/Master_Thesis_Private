@@ -5,6 +5,9 @@ price-setter of each hour, separately for the AC (transmission) bus and the low-
 Standalone (not part of the Snakemake workflow); run by scripts/run_duration_plots.sh
 (step `setter`). Event dates come from the baseline analysis (event_windows.csv): one
 window per weather year and duration, shared by every case of that duration.
+Fuel campaigns use the same classification (step fuelsetter), with nine fuel cases
+plus baseline, and whole-year focus pairs for each of gas/oil/biomass at 100% cuts.
+--variant 2025 --reference-year selects only 2025 and the reference weather year.
 
 Figures (variant plotting.price_setter.variant, default disruption.default_variant):
   main   one figure per bus (AC, LV), weather year and duration in
@@ -87,6 +90,7 @@ Output: {output_root}/{campaign}/plots/price_setter/
     price_setter_<label>_price_check.csv  per bus and case: % of hours whose label passes the
                                         price match, and % where it equals strict_setter
 """
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -443,21 +447,28 @@ def save(fig, path):
     print(f"wrote {path}")
 
 
-def main(*config_paths):
+def main(*config_paths, variant=None, reference_year=False):
     cfg = load_config(config_paths or CONFIGS)["disruption"]
     plotting = cfg.get("plotting", {})
     opts = plotting.get("price_setter") or {}
     region, label = plotting.get("region", "DK0 0AC"), plotting.get("region_label", "DK2")
     labels = plotting.get("case_labels") or {}
-    variant = str(opts.get("variant") or cfg.get("default_variant", "2025"))
+    if cfg["campaign"] == "fuel":
+        labels = {BASE: "no fuel cut", **labels}
+    variant = str(variant or opts.get("variant") or cfg.get("default_variant", "2025"))
+    if reference_year:
+        year = cfg["default_weather_year"]
+        cfg = {**cfg, "weather_years": {year: cfg["weather_years"][year]}}
     durations = [int(h) for h in (opts.get("duration_hours") or DEFAULT_HOURS)]
-    focus_case = opts.get("focus_case", DEFAULT_FOCUS_CASE)
+    focus_cases = opts.get("focus_cases") or ([opts["focus_case"]] if opts.get("focus_case") else
+                  ["gas_100pct", "oil_100pct", "biomass_100pct"] if cfg["campaign"] == "fuel" else [DEFAULT_FOCUS_CASE])
     focus_hours = int(opts.get("focus_hours", DEFAULT_FOCUS_HOURS))
     fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "price_setter"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
     hourly, colors = [], dict(FIXED_COLORS)
-    by_year, year_titles = {"AC": {}, "LV": {}}, {}
+    by_year = {side: {case: {} for case in focus_cases} for side in SIDES}
+    year_titles = {}
     for cell in event_cells(cfg):
         if cell["variant"] != variant or cell["hours"] not in durations:
             continue
@@ -482,7 +493,7 @@ def main(*config_paths):
                 hourly.append(d.assign(bus=side, variant=cell["variant"],
                                        weather_year=cell["year"],
                                        duration_hours=cell["hours"], case=case))
-            if cell["hours"] == focus_hours and case in (BASE, focus_case):
+            if cell["hours"] == focus_hours and case in [BASE, *focus_cases]:
                 year_span[case] = (n.snapshots[0], n.snapshots[-1])
                 for side, d in price_setters(n, region, (n.snapshots[0], pd.Timestamp.max)).items():
                     d["threshold"] = threshold
@@ -500,14 +511,16 @@ def main(*config_paths):
             title = f"Price-setter on the {label} {bus_name} – {cell['variant']}, weather {cell['year']}: {period}"
             fig = plot_panels(cells[side], cases, labels, colors, title, ylabel, xlabel, ncols=4)
             save(fig, fig_dir / (stem.format(side=side) + ".png"))
-            if cell["hours"] == focus_hours and focus_case in cases:
+            for focus_case in focus_cases:
+                if cell["hours"] != focus_hours or focus_case not in cases:
+                    continue
                 if year_cells[side]:
                     if len(set(year_span.values())) > 1:
                         print(f"  warning: the networks cover different periods: {year_span}")
                     first, last = next(iter(year_span.values()))
                     year_title = (f"Price-setter on the {label} {bus_name} – {cell['variant']}, "
                                   f"weather {cell['year']}: whole year {first:%d %b} – "
-                                  f"{last:%d %b} (model calendar); outage during the "
+                                  f"{last:%d %b} (model calendar); disruption during the "
                                   f"{duration_label(cell['hours'])} event {cell['start']:%d %b} – "
                                   f"{cell['end']:%d %b}")
                     fig = plot_panels(year_cells[side], [BASE, focus_case], labels, colors,
@@ -515,18 +528,20 @@ def main(*config_paths):
                                       ncols=2, bar_label="share of the hours of the year (%)")
                     save(fig, fig_dir / (stem.format(side=side) + f"_{focus_case}.png"))
                 if focus_case in cells[side]:
-                    by_year[side][cell["year"]] = cells[side][focus_case]
+                    by_year[side][focus_case][cell["year"]] = cells[side][focus_case]
                     year_titles[cell["year"]] = (f"weather {cell['year']}\n"
                                                  f"{cell['start']:%d %b} – {cell['end']:%d %b}")
 
     # focus case across weather years: one panel per year (reference year first)
-    if by_year["AC"]:
-        years = [str(y) for y in ordered_years(cfg)]
+    years = [str(y) for y in ordered_years(cfg)]
+    for focus_case in focus_cases:
+        if not by_year["AC"][focus_case] or len(years) < 2:
+            continue
         for side, bus_name in SIDES.items():
             title = (f"Price-setter on the {label} {bus_name} – {variant}, "
-                     f"{case_label(focus_case, labels)} out, {duration_label(focus_hours)}, "
+                     f"{case_label(focus_case, labels)}, {duration_label(focus_hours)}, "
                      "every weather year (model calendar)")
-            fig = plot_panels(by_year[side], years, year_titles, colors, title,
+            fig = plot_panels(by_year[side][focus_case], years, year_titles, colors, title,
                               f"price {label} {side} (€/MWh)",
                               "event hours,\nhighest price first", ncols=len(years))
             save(fig, fig_dir / (f"price_setter_{label}_{side}_{variant}_all_years_"
@@ -560,4 +575,9 @@ def main(*config_paths):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("configs", nargs="*")
+    parser.add_argument("--variant")
+    parser.add_argument("--reference-year", action="store_true", help="Only the configured reference weather year")
+    args = parser.parse_args()
+    main(*args.configs, variant=args.variant, reference_year=args.reference_year)
