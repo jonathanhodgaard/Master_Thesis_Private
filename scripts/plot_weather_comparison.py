@@ -49,7 +49,7 @@ import pandas as pd
 import pypsa
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.disruption_plot_helpers import CONFIGS, BASE, case_label, load_config, ordered_years, event_cells  # noqa: E402
+from scripts.disruption_plot_helpers import CONFIGS, BASE, case_label, load_config, ordered_years, event_cells, urban_central_heat  # noqa: E402
 from scripts.plot_duration_comparison import network  # noqa: E402
 from scripts.plot_duration_spread import short_label, LINTHRESH  # noqa: E402
 from scripts.plot_fuel_duration_spread import shedding  # noqa: E402
@@ -71,19 +71,9 @@ def network_profiles(n, region, noise):
     """Annual demand/shortfalls and hourly prices. Heat is urban central ONLY."""
     weights = n.snapshot_weightings.generators
     electrical = missing_demand(region_balance(n, region, "power", noise)).demand_MW
-    buses = n.buses.index[(n.buses.location.eq(region) | n.buses.index.to_series().eq(region))
-                         & n.buses.carrier.eq("urban central heat")]
-    names = n.loads.index[n.loads.bus.isin(buses)]
-    demand = n.get_switchable_as_dense("Load", "p_set")[names].mul(-n.loads.loc[names, "sign"])
-    by_bus = demand.clip(lower=0).T.groupby(n.loads.loc[names, "bus"]).sum().T.reindex(
-        index=n.snapshots, columns=buses, fill_value=0)
-    heat = by_bus.sum(axis=1)
+    heat, heat_price = urban_central_heat(n, region)
     prices = n.buses_t.marginal_price
     electric_price = prices.get(region, pd.Series(index=n.snapshots, dtype=float)).reindex(n.snapshots)
-    heat_prices = prices.reindex(index=n.snapshots, columns=buses)
-    incomplete = (by_bus.gt(0) & ~np.isfinite(heat_prices)).any(axis=1)
-    heat_price = (heat_prices.where(by_bus.gt(0), 0) * by_bus).sum(axis=1) / heat.where(heat.gt(0))
-    heat_price = heat_price.mask(incomplete)
     metrics = shedding(n, region, noise)
     result = {}
     for kind, profile, price in [("electricity", electrical, electric_price),

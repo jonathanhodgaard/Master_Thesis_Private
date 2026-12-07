@@ -9,8 +9,8 @@
 # Steps (in this order):
 #   table        plot_shedding_table.py       3-month outages, cases x weather years, per variant
 #   durtable     plot_shedding_duration_table.py  cases x durations, per variant, 2013-2014:
-#                                             grey/red cells with peak MW, ENS, shedding
-#                                             hours and event-mean AC price; + focus row
+#                                             electricity AND urban-central heat: grey/red
+#                                             peak MW, ENS, hours, event-mean price; + focus row
 #                                             (PNG and SVG, no titles)
 #   spread       plot_duration_spread.py      per variant, all weather years; + reference vs all 3 out
 #   comparison   plot_duration_comparison.py  2025 vs 2035 vs 2035 + V2G
@@ -34,8 +34,8 @@
 #                                             all cables out, 90 days, reference weather
 #   fuelsectorcompare plot_sector_comparison.py  same comparison for gas/oil/biomass -100%
 #   fueltable    plot_fuel_shedding_table.py  fuel campaign, fuel cases x durations, per
-#                                             variant and weather year: electricity and
-#                                             district heat shedding over the whole year
+#                                             variant/year: electricity + urban-central heat;
+#                                             grey/red peak, ENS, hours, event-mean price
 #   fuelcomp     plot_fuel_compensation.py    fuel campaign, ALL variants, 90 days, per year: what
 #                                             covers the cut plants' lost electricity and
 #                                             district heat (9 fuel cases) + power_shift

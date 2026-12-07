@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""Supply shortfalls and electricity prices: case x duration tables.
+"""Electricity AND urban-central heat shortfalls/prices: case x duration tables.
 
-Standalone (not part of the Snakemake workflow), interconnector campaign. One table per
+Standalone (not part of the Snakemake workflow), interconnector campaign. One table per kind,
 network variant and weather year (plotting.shedding_table.weather_years, default:
 disruption.default_weather_year only):
   rows    = no-outage baseline (reference) + the interconnector cases (SE, DE, DK1, pairs, all)
   columns = event durations (1 hour, 1 day, 1 week, 30 days, 90 days)
-  cell    = red if DK2's electricity load shedding exceeds plotting.shed_noise_mw (default
+  cell    = red if the selected kind's shedding exceeds plotting.shed_noise_mw (default
             0.1 MW) in ANY hour of the whole simulated year, also outside the event
             (e.g. while storage refills afterwards); light grey otherwise.
             Unsolved cells are hatched and labelled, distinct from zero shedding.
@@ -15,6 +15,9 @@ disruption.default_weather_year only):
             electricity price over [event_start, event_end), including scarcity hours.
             Prices are weighted by snapshot duration, not demand. The price bus is
             plotting.shedding_table.price_bus (default: plotting.region, DK2's AC bus).
+            Heat tables use ONLY urban central heat buses. Mean heat price is the
+            duration-weighted event mean of hourly demand-weighted bus prices,
+            including scarcity/negative prices. Zero-demand heat hours are excluded.
 A second figure per variant and weather year has only the focus case
 (plotting.shedding_table.focus_case, default se_de_dk1 = all three cables out), one cell
 per duration, with the same four metrics. Both figures omit titles and explanatory
@@ -32,6 +35,8 @@ Output: {output_root}/interconnector/plots/shedding_table/
     shedding_duration_table_<label>_<variant>_<weather year>.png / .svg
     shedding_duration_focus_<label>_<variant>_<weather year>_<focus case>.png / .svg
     shedding_duration_table_<label>.csv     one row per variant, weather year, case and duration
+    Heat equivalents insert _district_heat immediately after <label>, for both full
+    tables and focus figures, with a separate CSV. Electricity names stay unchanged.
 """
 import sys
 from pathlib import Path
@@ -46,9 +51,10 @@ import pypsa
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.disruption_plot_helpers import (  # noqa: E402
-    BASE, CONFIGS, case_label, duration_label, event_cells, load_config,
+    BASE, CONFIGS, case_label, duration_label, event_cells, load_config, urban_central_heat,
 )
 from scripts.plot_shedding_table import shedding  # noqa: E402
+from scripts.plot_fuel_duration_spread import shedding as sector_shedding  # noqa: E402
 
 ZERO, RED, MISSING = "#f0f1f2", "#f3d0ce", "#fafafa"
 
@@ -65,6 +71,21 @@ def event_mean_price(prices, weights, start, end):
             or (weights < 0).any() or weights.sum() <= 0):
         return float("nan")
     return float((prices * weights).sum() / weights.sum())
+
+
+def network_results(n, region, noise, price_bus):
+    """Whole-year shedding and hourly prices for electricity and urban-central heat."""
+    electric = shedding(n, region, noise)
+    heat = sector_shedding(n, region, noise)["district_heat"]
+    electric_price = n.buses_t.marginal_price.get(
+        price_bus, pd.Series(index=n.snapshots, dtype=float)).reindex(n.snapshots).copy()
+    demand, heat_price = urban_central_heat(n, region)
+    result = {}
+    for kind, values, prices in [("electricity", electric, electric_price),
+                                 ("district_heat", heat, heat_price[demand.gt(0)].copy())]:
+        ens, peak, hours = values
+        result[kind] = ({"ens_MWh": ens, "peak_MW": peak, "shedding_hours": hours}, prices)
+    return result
 
 
 def table_plot(t, cases, durations, labels):
@@ -147,47 +168,50 @@ def main(*config_paths):
     for cell in event_cells(cfg):
         for case, path in cell["paths"].items():
             key = (cell["variant"], cell["year"], case, cell["hours"])
-            result = {"ens_MWh": float("nan"), "peak_MW": float("nan"),
-                      "shedding_hours": pd.NA, "mean_price_EUR_per_MWh": float("nan")}
+            profiles, weights = {}, None
             if case == BASE and (cell["variant"], cell["year"]) in base_cache:
-                metrics, prices, weights = base_cache[(cell["variant"], cell["year"])]
-                result = {**metrics, "mean_price_EUR_per_MWh": event_mean_price(
-                    prices, weights, cell["start"], cell["end"])}
+                profiles, weights = base_cache[(cell["variant"], cell["year"])]
             elif path.exists():
                 print(f"loading {path}")
                 n = pypsa.Network(path)
-                ens, peak, hours = shedding(n, region, noise)
-                metrics = {"ens_MWh": ens, "peak_MW": peak, "shedding_hours": hours}
-                prices = n.buses_t.marginal_price.get(
-                    price_bus, pd.Series(index=n.snapshots, dtype=float)).reindex(n.snapshots).copy()
+                profiles = network_results(n, region, noise, price_bus)
                 weights = n.snapshot_weightings.generators.copy()
-                mean_price = event_mean_price(prices, weights, cell["start"], cell["end"])
-                if pd.isna(mean_price):
-                    print(f"  event price unavailable on bus {price_bus}; displaying n/a")
-                result = {**metrics, "mean_price_EUR_per_MWh": mean_price}
                 if case == BASE:
-                    base_cache[(cell["variant"], cell["year"])] = (metrics, prices, weights)
+                    base_cache[(cell["variant"], cell["year"])] = (profiles, weights)
                 del n
-            rows.append(dict(zip(("variant", "weather_year", "case", "duration_hours"), key),
-                             event_start=cell["start"], event_end=cell["end"],
-                             price_bus=price_bus, **result))
+            for kind in ("electricity", "district_heat"):
+                result = {"ens_MWh": float("nan"), "peak_MW": float("nan"),
+                          "shedding_hours": pd.NA, "mean_price_EUR_per_MWh": float("nan")}
+                if kind in profiles:
+                    metrics, prices = profiles[kind]
+                    mean = event_mean_price(prices, weights, cell["start"], cell["end"])
+                    result = {**metrics, "mean_price_EUR_per_MWh": mean}
+                    if pd.isna(mean):
+                        print(f"  event price unavailable for {kind}; displaying n/a")
+                rows.append(dict(zip(("variant", "weather_year", "case", "duration_hours"), key),
+                                 kind=kind, event_start=cell["start"], event_end=cell["end"],
+                                 price_bus=price_bus if kind == "electricity" else "urban central heat (demand-weighted)",
+                                 **result))
     if not rows:
         print("nothing to plot")
         return
     t = pd.DataFrame(rows)
     t["shed"] = t.peak_MW > noise
-    t.to_csv(fig_dir / f"shedding_duration_table_{label}.csv", index=False, float_format="%.1f")
-    for (variant, year), g in t.groupby(["variant", "weather_year"], sort=False):
+    for kind, g in t.groupby("kind", sort=False):
+        suffix = label if kind == "electricity" else f"{label}_district_heat"
+        g.to_csv(fig_dir / f"shedding_duration_table_{suffix}.csv", index=False, float_format="%.1f")
+    for (kind, variant, year), g in t.groupby(["kind", "variant", "weather_year"], sort=False):
+        suffix = label if kind == "electricity" else f"{label}_district_heat"
         cases = list(dict.fromkeys(g.case))
         durations = sorted(g.duration_hours.unique())
         fig = table_plot(g.set_index(["case", "duration_hours"]), cases, durations, labels)
-        png = fig_dir / f"shedding_duration_table_{label}_{variant}_{year}.png"
+        png = fig_dir / f"shedding_duration_table_{suffix}_{variant}_{year}.png"
         save(fig, png)
         if focus not in cases:
             print(f"focus case {focus} not in {variant} {year}: no focus figure")
             continue
         fig = focus_plot(g.set_index(["case", "duration_hours"]), focus, durations, labels)
-        png = fig_dir / f"shedding_duration_focus_{label}_{variant}_{year}_{focus}.png"
+        png = fig_dir / f"shedding_duration_focus_{suffix}_{variant}_{year}_{focus}.png"
         save(fig, png)
 
 
