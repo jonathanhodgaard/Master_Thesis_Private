@@ -27,7 +27,7 @@
 #   fueleventcapacity plot_shedding_event_capacity.py  same for fuel electricity and heat
 #   compensation plot_compensation.py         ALL variants, compensation + electricity
 #                                             shift (GWh) + heat shift per year/duration
-#   spare        plot_spare_capacity.py       2025, all 3 cables out for 90 days, per year
+#   spare        plot_spare_capacity.py       ALL variants, all 3 cables out for 90 days, per year
 #   setter       plot_price_setter.py         2025, 30/90 days, per year: price-setter on DK2's
 #                                             AC and LV bus (8 cases); + no outage vs all 3 out
 #   profit       plot_generator_profit.py     2025, 30/90 days, per year: change in profit per
@@ -50,7 +50,7 @@
 #                                             covers the cut plants' lost electricity and
 #                                             district heat (9 fuel cases) + power_shift
 #                                             and heat_shift (GWh up/down per technology)
-#   fuelspare    plot_fuel_spare_capacity.py  fuel campaign, 2025, each fuel -100 % for 90
+#   fuelspare    plot_fuel_spare_capacity.py  fuel campaign, ALL variants, each fuel -100 % for 90
 #                                             days, per year: spare electricity and district
 #                                             heat capacity, same worst 14 days for all fuels
 #   fuelspread   plot_fuel_duration_spread.py fuel campaign, every variant: shedding spread
@@ -131,7 +131,10 @@ for step in "${steps[@]}"; do
       for v in $variants; do
         run compensation "$PY" scripts/plot_compensation.py "${IC[@]}" --variant "$v"
       done ;;
-    spare)        run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" ;;
+    spare)
+      for v in $variants; do
+        run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" --variant "$v"
+      done ;;
     setter)       run setter "$PY" scripts/plot_price_setter.py "${IC[@]}" ;;
     profit)       run profit "$PY" scripts/plot_generator_profit.py "${IC[@]}" ;;
     fuelprofit)   run fuelprofit "$PY" scripts/plot_generator_profit.py "${FUEL[@]}" --variant 2025 --reference-year ;;
@@ -147,7 +150,10 @@ for step in "${steps[@]}"; do
       for v in $variants; do
         run fuelcomp "$PY" scripts/plot_fuel_compensation.py "${FUEL[@]}" --variant "$v"
       done ;;
-    fuelspare)    run fuelspare "$PY" scripts/plot_fuel_spare_capacity.py "${FUEL[@]}" ;;
+    fuelspare)
+      for v in $variants; do
+        run fuelspare "$PY" scripts/plot_fuel_spare_capacity.py "${FUEL[@]}" --variant "$v"
+      done ;;
     fuelspread)   run fuelspread "$PY" scripts/plot_fuel_duration_spread.py "${FUEL[@]}" ;;
     fuelcomparison) run fuelcomparison "$PY" scripts/plot_fuel_duration_comparison.py "${FUEL[@]}" ;;
     fuelboxes)    run fuelboxes "$PY" scripts/plot_fuel_duration_boxes.py "${FUEL[@]}" ;;
