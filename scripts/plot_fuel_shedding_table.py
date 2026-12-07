@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Fuel case x duration consequences: electricity and urban-central district heat.
 
-One pair of tables per configured network variant and weather year. Rows are the
+Case-by-duration tables per configured network variant and weather year, plus
+case-by-weather-year tables per variant and duration. Rows are the
 no-disruption baseline plus oil/gas/biomass at 33/66/100% restrictions; columns are
 configured event durations. Light grey = zero shedding; soft red = shedding;
 hatched = not solved. All solved cells show four regular-weight lines:
@@ -24,6 +25,7 @@ Figures without any solved fuel case are skipped.
 
 Output: {output_root}/fuel/plots/shedding_table/
   fuel_shedding_table_<label>_<kind>_<variant>_<year>.png / .svg
+  fuel_shedding_weather_table_<label>_<kind>_<variant>_<hours>h.png / .svg
   fuel_shedding_table_<label>.csv (both kinds, four metrics and event dates)
 """
 import sys
@@ -35,7 +37,7 @@ import pandas as pd
 import pypsa
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.disruption_plot_helpers import BASE, event_cells, load_config  # noqa: E402
+from scripts.disruption_plot_helpers import BASE, event_cells, load_config, ordered_years  # noqa: E402
 from scripts.plot_shedding_duration_table import (  # noqa: E402
     event_mean_price, network_results, save, table_plot as duration_table,
 )
@@ -60,6 +62,8 @@ def table_plot(t, cases, durations, labels):
 
 
 def main(*config_paths):
+    from scripts.plot_shedding_table import table_plot as weather_table
+
     cfg = load_config(config_paths or CONFIGS)["disruption"]
     if cfg["campaign"] != "fuel":
         raise ValueError("Load config.fuel_disruption.yaml after the common config.")
@@ -117,6 +121,17 @@ def main(*config_paths):
             data = group[group.kind.eq(kind)].set_index(["case", "duration_hours"])
             fig = table_plot(data, cases, durations, labels)
             save(fig, directory / f"fuel_shedding_table_{label}_{kind}_{variant}_{year}.png")
+
+    years = ordered_years(cfg)
+    for (variant, kind, hours), group in table.groupby(["variant", "kind", "duration_hours"], sort=False):
+        if not group[group.case.ne(BASE)].ens_MWh.notna().any():
+            continue
+        cases = list(dict.fromkeys(group.case))
+        fig = weather_table(group.set_index(["case", "weather_year"]), cases, years, labels=labels)
+        for i in range(1, len(cases)):
+            if cases[i - 1] != BASE and cases[i].split("_")[0] != cases[i - 1].split("_")[0]:
+                fig.axes[0].axhline(len(cases) - i, color="#8d979f", lw=.8)
+        save(fig, directory / f"fuel_shedding_weather_table_{label}_{kind}_{variant}_{hours}h.png")
 
 
 if __name__ == "__main__":

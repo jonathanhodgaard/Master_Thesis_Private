@@ -7,7 +7,9 @@
 #     bash scripts/run_duration_plots.sh table boxes     only the named steps
 #     bash scripts/run_duration_plots.sh --dry-run       print the commands only
 # Steps (in this order):
-#   table        plot_shedding_table.py       3-month outages, cases x weather years, per variant
+#   table        plot_shedding_table.py       cases x weather years, ALL variants/durations;
+#                                             electricity + urban-central heat, grey/red
+#                                             peak, ENS, hours, event-mean price (PNG/SVG)
 #   durtable     plot_shedding_duration_table.py  cases x durations, per variant, 2013-2014:
 #                                             electricity AND urban-central heat: grey/red
 #                                             peak MW, ENS, hours, event-mean price; + focus row
@@ -37,6 +39,7 @@
 #   fueltable    plot_fuel_shedding_table.py  fuel campaign, fuel cases x durations, per
 #                                             variant/year: electricity + urban-central heat;
 #                                             grey/red peak, ENS, hours, event-mean price
+#                                             + cases x weather years for every duration
 #   fuelcomp     plot_fuel_compensation.py    fuel campaign, ALL variants, 90 days, per year: what
 #                                             covers the cut plants' lost electricity and
 #                                             district heat (9 fuel cases) + power_shift
