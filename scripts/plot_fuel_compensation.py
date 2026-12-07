@@ -3,7 +3,8 @@
 cut plants no longer deliver, per fuel case and event duration.
 
 The fuel-campaign version of the compensation plot in plot_compensation.py. Standalone
-(not part of the Snakemake workflow), network variant disruption.default_variant (2025).
+(not part of the Snakemake workflow), network variant disruption.default_variant (2025),
+overridable with --variant. The duration-plot runner invokes every configured variant.
 Event durations: plotting.fuel_compensation.duration_hours (default [2160] = 90 days
 only; networks of other durations are not read).
 Two figures per weather year and event duration, one column per fuel case (oil, gas,
@@ -44,6 +45,7 @@ Output: {output_root}/fuel/plots/compensation/
     fuel_shift_<label>_<variant>.csv                 plotted values (shift figures)
     component_energy_<label>_<variant>.csv           cache
 """
+import argparse
 import sys
 from pathlib import Path
 
@@ -462,7 +464,7 @@ def shift_plot(results, cases, labels, solved, span, what, min_frac=0.01, min_in
     return fig
 
 
-def main(*config_paths):
+def main(*config_paths, variant=None):
     cfg = load_config(config_paths or CONFIGS)["disruption"]
     if cfg["campaign"] != "fuel":
         raise ValueError("Load config.fuel_disruption.yaml after the common config.")
@@ -470,7 +472,10 @@ def main(*config_paths):
     region, label = opts.get("region", "DK0 0AC"), opts.get("region_label", "DK2")
     noise = float(opts.get("shed_noise_mw", 0.1))
     labels = opts.get("case_labels") or {}
-    variant = str(cfg["default_variant"])
+    variant = str(variant or cfg["default_variant"])
+    if variant not in map(str, cfg["variants"]):
+        raise ValueError(f"Unknown variant: {variant}")
+    cfg = {**cfg, "variants": {k: v for k, v in cfg["variants"].items() if str(k) == variant}}
     fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "compensation"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
@@ -536,4 +541,8 @@ def main(*config_paths):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("configs", nargs="*", default=CONFIGS)
+    parser.add_argument("--variant", help="Network variant; default: disruption.default_variant")
+    args = parser.parse_args()
+    main(*args.configs, variant=args.variant)

@@ -10,7 +10,7 @@ heatmap per event duration, for one network variant and one weather year.
               industry           gas, solid biomass, naphtha and H2 for industry
               transport          OIL-based transport only: land transport oil, kerosene
                                  for aviation, shipping oil. No EVs (they have no
-                                 shedding generator and are always served) and no
+                                 separately attributable shedding generator) and no
                                  shipping methanol (in 'other fuel demand')
               agriculture        agriculture machinery oil
               hydrogen processes H2 used by conversion processes
@@ -155,7 +155,7 @@ def sector_energy(n, region, start, end):
     return table.groupby("sector", as_index=False).sum()
 
 
-def collect(cfg, variant, year, region, cache_csv):
+def collect(cfg, variant, year, region, cache_csv, durations=None, cases=None):
     """-> (runs, energy). runs: one row per (duration, case) incl. the baseline, with its
     path and whether it is solved. energy: cached sector energies per (path, window)."""
     import pypsa
@@ -173,8 +173,12 @@ def collect(cfg, variant, year, region, cache_csv):
     runs, fresh, keep = [], [], set()
     networks = {}  # baseline (shared by all durations) + the current case
     for cell in event_cells(cfg):
+        if durations is not None and cell["hours"] not in durations:
+            continue
         start, end = str(cell["start"]), str(cell["end"])
         for case, path in cell["paths"].items():
+            if cases is not None and case != BASE and case not in cases:
+                continue
             solved = path.exists()
             runs.append({"hours": cell["hours"], "case": case, "path": str(path),
                          "start": start, "end": end, "solved": solved})

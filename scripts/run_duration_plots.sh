@@ -9,23 +9,32 @@
 # Steps (in this order):
 #   table        plot_shedding_table.py       3-month outages, cases x weather years, per variant
 #   durtable     plot_shedding_duration_table.py  cases x durations, per variant, 2013-2014:
-#                                             shedding yes/no; + all 3 cables out with ENS,
-#                                             peak MW and hours with shedding
+#                                             grey/red cells with peak MW, ENS, shedding
+#                                             hours and event-mean AC price; + focus row
+#                                             (PNG and SVG, no titles)
 #   spread       plot_duration_spread.py      per variant, all weather years; + reference vs all 3 out
 #   comparison   plot_duration_comparison.py  2025 vs 2035 vs 2035 + V2G
+#   weathercompare plot_weather_comparison.py paired weather-year dots + duration dots,
+#                                             all networks, isolation (fuelweathercompare: fuels)
 #   boxes        plot_duration_boxes.py       2025, every case, duration and weather year; + reference vs all 3 out
 #   events       plot_shedding_events.py      2025, worst case only: all 3 cables out, 90 days
-#   compensation plot_compensation.py         2025, compensation + heat shift per year/duration
+#   eventcapacity plot_shedding_event_capacity.py  minimum ideal firm MW to limit
+#                                             consecutive shedding, per weather year
+#   fueleventcapacity plot_shedding_event_capacity.py  same for fuel electricity and heat
+#   compensation plot_compensation.py         ALL variants, compensation + heat shift per year/duration
 #   spare        plot_spare_capacity.py       2025, all 3 cables out for 90 days, per year
 #   setter       plot_price_setter.py         2025, 30/90 days, per year: price-setter on DK2's
 #                                             AC and LV bus (8 cases); + no outage vs all 3 out
 #   profit       plot_generator_profit.py     2025, 30/90 days, per year: change in profit per
 #                                             MW per technology and case (heatmap)
 #   sector       plot_sector_fuel_heatmap.py  fuel campaign, every variant, 2013-2014
+#   sectorcompare plot_sector_comparison.py  interconnector sector dots: 2025 vs both 2035,
+#                                             all cables out, 90 days, reference weather
+#   fuelsectorcompare plot_sector_comparison.py  same comparison for gas/oil/biomass -100%
 #   fueltable    plot_fuel_shedding_table.py  fuel campaign, fuel cases x durations, per
 #                                             variant and weather year: electricity and
 #                                             district heat shedding over the whole year
-#   fuelcomp     plot_fuel_compensation.py    fuel campaign, 2025, 90 days, per year: what
+#   fuelcomp     plot_fuel_compensation.py    fuel campaign, ALL variants, 90 days, per year: what
 #                                             covers the cut plants' lost electricity and
 #                                             district heat (9 fuel cases) + power_shift
 #                                             and heat_shift (GWh up/down per technology)
@@ -59,14 +68,14 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(table durtable spread comparison boxes events compensation spare setter profit sector fueltable fuelcomp fuelspare fuelspread fuelboxes fuelevents dispatch)
+ALL_STEPS=(table durtable spread comparison weathercompare boxes events eventcapacity compensation spare setter profit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
 
 dry_run=false
 steps=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
-    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -/{ /^set -/!p; }' "$0"; exit 0 ;;
     *) if [[ " ${ALL_STEPS[*]} " == *" $arg "* ]]; then steps+=("$arg");
        else echo "Unknown step: $arg (steps: ${ALL_STEPS[*]})" >&2; exit 2; fi ;;
   esac
@@ -97,18 +106,30 @@ for step in "${steps[@]}"; do
     durtable)     run durtable "$PY" scripts/plot_shedding_duration_table.py "${IC[@]}" ;;
     spread)       run spread "$PY" scripts/plot_duration_spread.py "${IC[@]}" ;;
     comparison)   run comparison "$PY" scripts/plot_duration_comparison.py "${IC[@]}" ;;
+    weathercompare) run weathercompare "$PY" scripts/plot_weather_comparison.py "${IC[@]}" ;;
+    fuelweathercompare) run fuelweathercompare "$PY" scripts/plot_weather_comparison.py "${FUEL[@]}" ;;
     boxes)        run boxes "$PY" scripts/plot_duration_boxes.py "${IC[@]}" ;;
     events)       run events "$PY" scripts/plot_shedding_events.py "${IC[@]}" ;;
-    compensation) run compensation "$PY" scripts/plot_compensation.py "${IC[@]}" ;;
+    eventcapacity) run eventcapacity "$PY" scripts/plot_shedding_event_capacity.py "${IC[@]}" ;;
+    fueleventcapacity) run fueleventcapacity "$PY" scripts/plot_shedding_event_capacity.py "${FUEL[@]}" ;;
+    compensation)
+      for v in $variants; do
+        run compensation "$PY" scripts/plot_compensation.py "${IC[@]}" --variant "$v"
+      done ;;
     spare)        run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" ;;
     setter)       run setter "$PY" scripts/plot_price_setter.py "${IC[@]}" ;;
     profit)       run profit "$PY" scripts/plot_generator_profit.py "${IC[@]}" ;;
+    sectorcompare) run sectorcompare "$PY" scripts/plot_sector_comparison.py "${IC[@]}" --year "$DISPATCH_YEAR" ;;
+    fuelsectorcompare) run fuelsectorcompare "$PY" scripts/plot_sector_comparison.py "${FUEL[@]}" --year "$DISPATCH_YEAR" ;;
     sector)
       for v in $variants; do
         run sector "$PY" scripts/plot_sector_fuel_heatmap.py "${FUEL[@]}" --variant "$v" --year "$DISPATCH_YEAR"
       done ;;
     fueltable)    run fueltable "$PY" scripts/plot_fuel_shedding_table.py "${FUEL[@]}" ;;
-    fuelcomp)     run fuelcomp "$PY" scripts/plot_fuel_compensation.py "${FUEL[@]}" ;;
+    fuelcomp)
+      for v in $variants; do
+        run fuelcomp "$PY" scripts/plot_fuel_compensation.py "${FUEL[@]}" --variant "$v"
+      done ;;
     fuelspare)    run fuelspare "$PY" scripts/plot_fuel_spare_capacity.py "${FUEL[@]}" ;;
     fuelspread)   run fuelspread "$PY" scripts/plot_fuel_duration_spread.py "${FUEL[@]}" ;;
     fuelboxes)    run fuelboxes "$PY" scripts/plot_fuel_duration_boxes.py "${FUEL[@]}" ;;

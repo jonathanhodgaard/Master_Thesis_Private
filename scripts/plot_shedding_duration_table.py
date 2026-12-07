@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Does DK2 shed electricity in a case? A case x duration table, green = no, red = yes.
-
-Restored from commit 9a636df (the case x duration version of plot_shedding_table.py,
-which now draws case x weather year for one duration); imports point at
-disruption_plot_helpers.py.
+"""Supply shortfalls and electricity prices: case x duration tables.
 
 Standalone (not part of the Snakemake workflow), interconnector campaign. One table per
 network variant and weather year (plotting.shedding_table.weather_years, default:
@@ -12,12 +8,17 @@ disruption.default_weather_year only):
   columns = event durations (1 hour, 1 day, 1 week, 30 days, 90 days)
   cell    = red if DK2's electricity load shedding exceeds plotting.shed_noise_mw (default
             0.1 MW) in ANY hour of the whole simulated year, also outside the event
-            (e.g. while storage refills afterwards); green otherwise; grey = not solved.
-            Text: "shedding" / "no shedding" only.
+            (e.g. while storage refills afterwards); light grey otherwise.
+            Unsolved cells are hatched and labelled, distinct from zero shedding.
+            Every solved cell reports peak shedding (MW), energy not served (MWh),
+            hours with shedding (all over the whole simulated year), and the mean
+            electricity price over [event_start, event_end), including scarcity hours.
+            Prices are weighted by snapshot duration, not demand. The price bus is
+            plotting.shedding_table.price_bus (default: plotting.region, DK2's AC bus).
 A second figure per variant and weather year has only the focus case
 (plotting.shedding_table.focus_case, default se_de_dk1 = all three cables out), one cell
-per duration, with energy not served (MWh), peak shedding (MW) and hours with shedding,
-all over the whole simulated year.
+per duration, with the same four metrics. Both figures omit titles and explanatory
+footers, keeping only row/column labels and a short colour legend.
 The baseline row is the same no-outage run in every column: if it is red, shedding in a
 case is not (only) caused by the outage.
 
@@ -28,8 +29,8 @@ order (common file first)::
     pixi run python scripts/plot_shedding_duration_table.py config/config.disruption_common.yaml config/config.interconnector_disruption.yaml
 
 Output: {output_root}/interconnector/plots/shedding_table/
-    shedding_duration_table_<label>_<variant>_<weather year>.png
-    shedding_duration_focus_<label>_<variant>_<weather year>_<focus case>.png
+    shedding_duration_table_<label>_<variant>_<weather year>.png / .svg
+    shedding_duration_focus_<label>_<variant>_<weather year>_<focus case>.png / .svg
     shedding_duration_table_<label>.csv     one row per variant, weather year, case and duration
 """
 import sys
@@ -39,6 +40,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import pypsa
 
@@ -46,28 +48,50 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.disruption_plot_helpers import (  # noqa: E402
     BASE, CONFIGS, case_label, duration_label, event_cells, load_config,
 )
-from scripts.plot_shedding_table import GREEN, GREY, RED, shedding  # noqa: E402
+from scripts.plot_shedding_table import shedding  # noqa: E402
+
+ZERO, RED, MISSING = "#f0f1f2", "#f3d0ce", "#fafafa"
 
 
-def table_plot(t, cases, durations, labels, title):
-    """t: DataFrame indexed by (case, duration_hours) with ens_MWh, peak_MW (NaN = not solved)."""
-    fig, ax = plt.subplots(figsize=(1.9 * len(durations) + 2.2, 0.62 * len(cases) + 1.4),
+def event_mean_price(prices, weights, start, end):
+    """Duration-weighted event mean; incomplete prices are unavailable, never zero.
+
+    The no-outage run uses a different window for each duration, just like its cases.
+    Scarcity and negative prices are retained without clipping or replacement.
+    """
+    prices = prices.loc[(prices.index >= start) & (prices.index < end)]
+    weights = weights.reindex(prices.index)
+    if (prices.empty or not np.isfinite(prices).all() or not np.isfinite(weights).all()
+            or (weights < 0).any() or weights.sum() <= 0):
+        return float("nan")
+    return float((prices * weights).sum() / weights.sum())
+
+
+def table_plot(t, cases, durations, labels):
+    """Four metrics per cell, with colour indicating whole-year shedding only."""
+    fig, ax = plt.subplots(figsize=(2.15 * len(durations) + 2.2, 0.82 * len(cases) + 0.7),
                            constrained_layout=True)
     for i, case in enumerate(cases):
         y = len(cases) - 1 - i
         for j, hours in enumerate(durations):
             row = t.loc[(case, hours)] if (case, hours) in t.index else None
             if row is None or pd.isna(row.ens_MWh):
-                color, text = GREY, "not solved"
-            elif row.shed:
-                color, text = RED, "shedding"
+                color, text, hatch = MISSING, "not solved", "///"
             else:
-                color, text = GREEN, "no shedding"
-            ax.add_patch(plt.Rectangle((j, y), 1, 1, facecolor=color, edgecolor="white", lw=2))
-            ax.text(j + 0.5, y + 0.5, text, ha="center", va="center", fontsize=7.5,
-                    color="#1a1a1a" if color != GREY else "#6e6e6e")
+                color, hatch = (RED if row.shed else ZERO), None
+                price = row.mean_price_EUR_per_MWh
+                price_text = f"{price:,.0f} €/MWh" if pd.notna(price) else "n/a"
+                text = (f"Peak: {row.peak_MW:,.0f} MW\n"
+                        f"ENS: {row.ens_MWh:,.0f} MWh\n"
+                        f"Hours: {int(row.shedding_hours):,} h\n"
+                        f"Mean price: {price_text}")
+            ax.add_patch(plt.Rectangle((j, y), 1, 1, facecolor=color,
+                                      edgecolor="#b8bdc2" if hatch else "white",
+                                      lw=0.5 if hatch else 2, hatch=hatch))
+            ax.text(j + 0.5, y + 0.5, text, ha="center", va="center", fontsize=8,
+                    linespacing=1.35, fontweight="normal", color="#243440")
     if cases and cases[0] == BASE:   # line between the reference row and the outage cases
-        ax.axhline(len(cases) - 1, color="#1a1a1a", lw=1.2)
+        ax.axhline(len(cases) - 1, color="#8d979f", lw=0.8)
     ax.set_xlim(0, len(durations))
     ax.set_ylim(0, len(cases))
     ax.set_xticks([j + 0.5 for j in range(len(durations))],
@@ -79,45 +103,28 @@ def table_plot(t, cases, durations, labels, title):
     ax.tick_params(length=0)
     for sp in ax.spines.values():
         sp.set_visible(False)
-    ax.set_title(title, fontsize=10)
-    handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in (GREEN, RED, GREY)]
-    fig.legend(handles, ["no electricity load shedding in DK2 all year",
-                         "load shedding in DK2 in at least one hour of the year",
-                         "not solved"],
+    handles = [plt.Rectangle((0, 0), 1, 1, facecolor=c) for c in (ZERO, RED)]
+    legend_labels = ["Zero shedding", "Shedding occurs"]
+    if any(p.get_hatch() for p in ax.patches):
+        handles.append(plt.Rectangle((0, 0), 1, 1, facecolor=MISSING,
+                                     edgecolor="#b8bdc2", hatch="///"))
+        legend_labels.append("Not solved")
+    fig.legend(handles, legend_labels,
                loc="outside lower center", ncol=3, frameon=False, fontsize=8)
     return fig
 
 
-def focus_plot(t, case, durations, labels, title):
-    """One row: the focus case for every duration, with energy not served, peak shedding and
-    hours with shedding over the whole year. t as in table_plot."""
-    fig, ax = plt.subplots(figsize=(1.9 * len(durations) + 2.2, 2.3), constrained_layout=True)
-    for j, hours in enumerate(durations):
-        row = t.loc[(case, hours)] if (case, hours) in t.index else None
-        if row is None or pd.isna(row.ens_MWh):
-            color, text = GREY, "not solved"
-        elif row.shed:
-            color = RED
-            text = (f"ENS {row.ens_MWh:,.0f} MWh\npeak {row.peak_MW:,.0f} MW\n"
-                    f"{int(row.shedding_hours):,} h with shedding")
-        else:
-            color, text = GREEN, "no shedding"
-        ax.add_patch(plt.Rectangle((j, 0), 1, 1, facecolor=color, edgecolor="white", lw=2))
-        ax.text(j + 0.5, 0.5, text, ha="center", va="center", fontsize=8.5, linespacing=1.5,
-                color="#1a1a1a" if color != GREY else "#6e6e6e")
-    ax.set_xlim(0, len(durations))
-    ax.set_ylim(0, 1)
-    ax.set_xticks([j + 0.5 for j in range(len(durations))],
-                  [duration_label(h) for h in durations], fontsize=9)
-    ax.set_yticks([0.5], [case_label(case, labels)], fontsize=9)
-    ax.xaxis.tick_top()
-    ax.tick_params(length=0)
-    for sp in ax.spines.values():
-        sp.set_visible(False)
-    ax.set_title(title, fontsize=10)
-    fig.text(0.5, -0.02, "ENS = energy not served; all values over the whole simulated year",
-             ha="center", va="top", fontsize=8, color="#555555")
-    return fig
+def focus_plot(t, case, durations, labels):
+    """Same layout and metrics for the selected case only."""
+    return table_plot(t, [case], durations, labels)
+
+
+def save(fig, path):
+    for suffix in (".png", ".svg"):
+        output = path.with_suffix(suffix)
+        fig.savefig(output, dpi=200, bbox_inches="tight")
+        print(f"wrote {output}")
+    plt.close(fig)
 
 
 def main(*config_paths):
@@ -129,6 +136,7 @@ def main(*config_paths):
     noise = float(opts.get("shed_noise_mw", 0.1))
     labels = opts.get("case_labels") or {}
     table_opts = opts.get("shedding_table") or {}
+    price_bus = table_opts.get("price_bus", region)
     years = table_opts.get("weather_years") or [cfg["default_weather_year"]]
     focus = table_opts.get("focus_case", "se_de_dk1")
     cfg["weather_years"] = {y: cfg["weather_years"][y] for y in years}
@@ -139,17 +147,30 @@ def main(*config_paths):
     for cell in event_cells(cfg):
         for case, path in cell["paths"].items():
             key = (cell["variant"], cell["year"], case, cell["hours"])
-            result = {"ens_MWh": float("nan"), "peak_MW": float("nan"), "shedding_hours": pd.NA}
+            result = {"ens_MWh": float("nan"), "peak_MW": float("nan"),
+                      "shedding_hours": pd.NA, "mean_price_EUR_per_MWh": float("nan")}
             if case == BASE and (cell["variant"], cell["year"]) in base_cache:
-                result = base_cache[(cell["variant"], cell["year"])]
+                metrics, prices, weights = base_cache[(cell["variant"], cell["year"])]
+                result = {**metrics, "mean_price_EUR_per_MWh": event_mean_price(
+                    prices, weights, cell["start"], cell["end"])}
             elif path.exists():
                 print(f"loading {path}")
-                ens, peak, hours = shedding(pypsa.Network(path), region, noise)
-                result = {"ens_MWh": ens, "peak_MW": peak, "shedding_hours": hours}
+                n = pypsa.Network(path)
+                ens, peak, hours = shedding(n, region, noise)
+                metrics = {"ens_MWh": ens, "peak_MW": peak, "shedding_hours": hours}
+                prices = n.buses_t.marginal_price.get(
+                    price_bus, pd.Series(index=n.snapshots, dtype=float)).reindex(n.snapshots).copy()
+                weights = n.snapshot_weightings.generators.copy()
+                mean_price = event_mean_price(prices, weights, cell["start"], cell["end"])
+                if pd.isna(mean_price):
+                    print(f"  event price unavailable on bus {price_bus}; displaying n/a")
+                result = {**metrics, "mean_price_EUR_per_MWh": mean_price}
                 if case == BASE:
-                    base_cache[(cell["variant"], cell["year"])] = result
+                    base_cache[(cell["variant"], cell["year"])] = (metrics, prices, weights)
+                del n
             rows.append(dict(zip(("variant", "weather_year", "case", "duration_hours"), key),
-                             event_start=cell["start"], event_end=cell["end"], **result))
+                             event_start=cell["start"], event_end=cell["end"],
+                             price_bus=price_bus, **result))
     if not rows:
         print("nothing to plot")
         return
@@ -159,23 +180,15 @@ def main(*config_paths):
     for (variant, year), g in t.groupby(["variant", "weather_year"], sort=False):
         cases = list(dict.fromkeys(g.case))
         durations = sorted(g.duration_hours.unique())
-        fig = table_plot(g.set_index(["case", "duration_hours"]), cases, durations, labels,
-                         f"Electricity load shedding in {label} over the whole year: "
-                         f"{variant}, weather {year}")
+        fig = table_plot(g.set_index(["case", "duration_hours"]), cases, durations, labels)
         png = fig_dir / f"shedding_duration_table_{label}_{variant}_{year}.png"
-        fig.savefig(png, dpi=200, bbox_inches="tight")
-        plt.close(fig)
-        print(f"wrote {png}")
+        save(fig, png)
         if focus not in cases:
             print(f"focus case {focus} not in {variant} {year}: no focus figure")
             continue
-        fig = focus_plot(g.set_index(["case", "duration_hours"]), focus, durations, labels,
-                         f"Electricity load shedding in {label} over the whole year: "
-                         f"{variant}, weather {year}")
+        fig = focus_plot(g.set_index(["case", "duration_hours"]), focus, durations, labels)
         png = fig_dir / f"shedding_duration_focus_{label}_{variant}_{year}_{focus}.png"
-        fig.savefig(png, dpi=200, bbox_inches="tight")
-        plt.close(fig)
-        print(f"wrote {png}")
+        save(fig, png)
 
 
 if __name__ == "__main__":

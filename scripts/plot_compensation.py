@@ -4,7 +4,8 @@
 Compensation and heat-shift plots of plot_disruption_spread.py (archived), now summed over
 each duration's event window instead of a fixed 1 Dec - 1 Mar. Standalone (not part of the
 Snakemake workflow), interconnector campaign, network variant disruption.default_variant
-(2025). One figure of each kind per weather year and outage duration, one column per
+(2025), overridable with --variant. The duration-plot runner invokes every configured
+variant. One figure of each kind per weather year and outage duration, one column per
 interconnector case (SE, DE, DK1, pairs, all), all compared with the same weather year's
 no-outage run over the SAME event hours:
 
@@ -30,6 +31,7 @@ Output: {output_root}/interconnector/plots/compensation/
     compensation_<label>_<variant>.csv, heat_shift_<label>_<variant>.csv   plotted values
     window_energy_<label>_<variant>.csv                                     cache
 """
+import argparse
 import sys
 from pathlib import Path
 
@@ -511,7 +513,7 @@ def collect(cfg, variant, region, noise, cache_csv):
             else pd.DataFrame(columns=cols))
 
 
-def main(*config_paths):
+def main(*config_paths, variant=None):
     cfg = load_config(config_paths or CONFIGS)["disruption"]
     if cfg["campaign"] != "interconnector":
         raise ValueError("Load config.interconnector_disruption.yaml after the common config.")
@@ -519,7 +521,10 @@ def main(*config_paths):
     region, label = opts.get("region", "DK0 0AC"), opts.get("region_label", "DK2")
     noise = float(opts.get("shed_noise_mw", 0.1))
     labels = opts.get("case_labels") or {}
-    variant = str(cfg["default_variant"])
+    variant = str(variant or cfg["default_variant"])
+    if variant not in map(str, cfg["variants"]):
+        raise ValueError(f"Unknown variant: {variant}")
+    cfg = {**cfg, "variants": {k: v for k, v in cfg["variants"].items() if str(k) == variant}}
     fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "compensation"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
@@ -571,4 +576,8 @@ def main(*config_paths):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("configs", nargs="*", default=CONFIGS)
+    parser.add_argument("--variant", help="Network variant; default: disruption.default_variant")
+    args = parser.parse_args()
+    main(*args.configs, variant=args.variant)
