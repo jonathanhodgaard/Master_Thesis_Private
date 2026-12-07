@@ -44,6 +44,7 @@ Output: {output_root}/fuel/plots/duration_spread/
     fuel_duration_spread_<label>.csv     one row per variant, weather year, case, duration, kind
     fuel_duration_spread_<label>_references.csv     the 100 % values of the right-hand axes
 """
+import gc
 import sys
 from pathlib import Path
 
@@ -116,7 +117,13 @@ def collect(cfg, region, noise, cache_csv):
                     loaded[key] = cache[key]
                 else:
                     print(f"loading {path}")
-                    loaded[key] = shedding(pypsa.Network(path), region, noise)
+                    gc.collect()
+                    n = pypsa.Network(path)
+                    try:
+                        loaded[key] = shedding(n, region, noise)
+                    finally:
+                        del n
+                        gc.collect()
             for kind, (ens, peak, hours) in loaded[key].items():
                 rows.append({"variant": cell["variant"], "weather_year": cell["year"],
                              "case": case, "duration_hours": cell["hours"],
@@ -163,6 +170,8 @@ def references(t, reference, region, noise, cache_csv):
                     "district_heat": (float(heat.max()) if len(heat) else 0.0,
                                       float((heat * w.reindex(heat.index).fillna(1.0)).sum()),
                                       float(w.sum()))}
+            del n, w, power, heat
+            gc.collect()
         for k, v in vals.items():
             out[(variant, k)] = v + (r.weather_year,)
             rows.append(dict(zip(REF_COLUMNS, key + (k,) + v)))
@@ -358,6 +367,8 @@ def main(*config_paths):
                              f"{'' if log else '_linear'}.png")
             fig.savefig(png, dpi=200, bbox_inches="tight")
             plt.close(fig)
+            del fig
+            gc.collect()
             print(f"wrote {png}")
 
 

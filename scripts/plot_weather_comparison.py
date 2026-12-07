@@ -37,6 +37,7 @@ Outputs: {output_root}/{campaign}/plots/weather_comparison/ PNG, SVG and metric 
   weather_dots_<label>_<kind>_<case>_<h>h   absolute paired weather-year figure
 """
 import argparse
+import gc
 from pathlib import Path
 import sys
 
@@ -117,6 +118,7 @@ def collect_comparison(cfg, region, noise, cache_csv):
                         profiles = network_profiles(n, region, noise)
                         weights = n.snapshot_weightings.generators.copy()
                         del n
+                        gc.collect()
                     computed = []
                     for kind, profile in profiles.items():
                         metrics = {k: v for k, v in profile.items() if k not in ("prices", "price_active")}
@@ -299,6 +301,8 @@ def save(fig, path):
         fig.savefig(output, dpi=200, bbox_inches="tight")
         print(f"wrote {output}")
     plt.close(fig)
+    fig.clear()  # caller can still hold fig; release its axes, artists and raster buffers
+    gc.collect()
 
 
 def main(argv=None):

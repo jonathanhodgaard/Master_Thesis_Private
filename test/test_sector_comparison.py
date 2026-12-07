@@ -127,3 +127,33 @@ def test_weather_dots_show_each_year_and_keep_missing_and_no_demand_distinct():
     assert len(fig.legends) == 2
     assert [t.get_text() for t in fig.legends[1].get_texts()] == years
     plt.close(fig)
+
+
+def test_sector_reader_keeps_one_network_and_reads_baseline_once(tmp_path, monkeypatch):
+    import weakref
+
+    paths = {name: tmp_path / f"{name}.nc" for name in (plot.BASE, "gas_100pct", "oil_100pct")}
+    for path in paths.values():
+        path.touch()
+    start = pd.Timestamp("2014-01-01")
+    cells = [dict(hours=h, start=start, end=start + pd.Timedelta(hours=h), paths=paths)
+             for h in (24, 2160)]
+    live = weakref.WeakSet()
+    loaded = []
+
+    class Network:
+        def __init__(self, path):
+            assert not live, "a previous network is still resident"
+            self.cycle = self  # mimic cycles that ordinary del cannot release
+            loaded.append(path)
+            live.add(self)
+
+    cfg = dict(variants={"2025": {}}, weather_years={"2013-2014": {}})
+    monkeypatch.setattr(heatmap, "event_cells", lambda config: iter(cells))
+    monkeypatch.setattr(pypsa, "Network", Network)
+    monkeypatch.setattr(heatmap, "sector_energy", lambda *a: pd.DataFrame([
+        dict(sector="Electricity (all uses)", demand_MWh=100., unserved_MWh=10.)]))
+    runs, energy = heatmap.collect(cfg, "2025", "2013-2014", "DK0 0AC", tmp_path / "cache.csv")
+    assert len(loaded) == 3 and loaded.count(str(paths[plot.BASE])) == 1
+    assert len(runs) == len(energy) == 6
+    assert not live

@@ -40,6 +40,7 @@ Output: {output_root}/fuel/plots/sector_heatmap/
     sector_heatmap_<label>_<variant>_<year>.csv            one row per run x sector (cache)
 """
 import argparse
+import gc
 import re
 import sys
 from pathlib import Path
@@ -171,7 +172,7 @@ def collect(cfg, variant, year, region, cache_csv, durations=None, cases=None):
     cfg = {**cfg, "variants": {k: v for k, v in cfg["variants"].items() if str(k) == variant},
            "weather_years": {year: cfg["weather_years"][year]}}
     runs, fresh, keep = [], [], set()
-    networks = {}  # baseline (shared by all durations) + the current case
+    requests = {}  # group all windows per file, so only ONE network is resident
     for cell in event_cells(cfg):
         if durations is not None and cell["hours"] not in durations:
             continue
@@ -189,15 +190,19 @@ def collect(cfg, variant, year, region, cache_csv, durations=None, cases=None):
             keep.add(key)
             if key in old_keys:
                 continue
-            if str(path) not in networks:
-                print(f"reading {path}")
-                if case != BASE:  # keep the baseline, drop the previous case
-                    base = str(cell["paths"][BASE])
-                    networks = {k: v for k, v in networks.items() if k == base}
-                networks[str(path)] = pypsa.Network(path)
-            table = sector_energy(networks[str(path)], region, cell["start"], cell["end"])
-            fresh.append(table.assign(path=str(path), network_mtime=mtime, start=start, end=end,
-                                      cache_version=CACHE_VERSION))
+            requests.setdefault((str(path), mtime), {})[(start, end)] = (cell["start"], cell["end"])
+    for (path, mtime), windows in requests.items():
+        gc.collect()  # PyPSA networks contain cycles; release the previous one before loading
+        print(f"reading {path}")
+        n = pypsa.Network(path)
+        try:
+            for (start, end), window in windows.items():
+                table = sector_energy(n, region, *window)
+                fresh.append(table.assign(path=path, network_mtime=mtime, start=start, end=end,
+                                          cache_version=CACHE_VERSION))
+        finally:
+            del n
+            gc.collect()
     if old.empty:
         old = pd.DataFrame(columns=CACHE_COLS)
     # Series mask: an empty plain list would select zero COLUMNS instead of zero rows
@@ -352,6 +357,8 @@ def main(argv=None):
         png = fig_dir / f"{stem}_{int(hours)}h.png"
         fig.savefig(png, dpi=200, bbox_inches="tight")
         plt.close(fig)
+        del fig
+        gc.collect()
         print(f"wrote {png}")
 
 

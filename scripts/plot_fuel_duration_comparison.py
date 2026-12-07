@@ -16,6 +16,7 @@ Output: {output_root}/fuel/plots/duration_comparison/
   fuel_duration_comparison_<label>_<kind>[_<pct>pct][_linear].png / .svg
   fuel_duration_comparison_<label>.csv
 """
+import gc
 import sys
 from pathlib import Path
 
@@ -140,6 +141,8 @@ def main(*config_paths):
                     fig.savefig(path, dpi=200, bbox_inches="tight")
                     print(f"wrote {path}")
                 plt.close(fig)
+                del fig
+                gc.collect()
 
 
 if __name__ == "__main__":
