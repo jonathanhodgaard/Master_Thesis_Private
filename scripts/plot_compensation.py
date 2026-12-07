@@ -18,6 +18,10 @@ no-outage run over the SAME event hours:
   heat_shift    change in heat production per source in DK2 (GWh, case minus no-outage
                 run, over the event window): which heat sources replace the electric
                 heating that is turned down. Heat demand is fixed, so up = down.
+  power_shift   electricity output, net imports, net storage discharge and own-use
+                changes in GWh. Positive = increased flow/use; negative = decreased.
+                Own use is hatched: a negative power-to-heat change frees electricity.
+                Includes the cut cables and cases with no lost import; no % threshold.
 
 DK2 = plotting.region (default DK0 0AC). Window energies are cached in the CSV below; a
 network is only reloaded when it is new or its file changed. Run from the repository root,
@@ -28,8 +32,10 @@ config files merged in order (common file first)::
 Output: {output_root}/interconnector/plots/compensation/
     compensation_<label>_<variant>_<year>_<hours>h.png
     heat_shift_<label>_<variant>_<year>_<hours>h.png
+    power_shift_<label>_<variant>_<year>_<hours>h.png / .svg
     compensation_<label>_<variant>.csv, heat_shift_<label>_<variant>.csv   plotted values
     window_energy_<label>_<variant>.csv                                     cache
+    power_shift_<label>_<variant>.csv      exact electricity changes, including small ones
 """
 import argparse
 import sys
@@ -321,6 +327,56 @@ def comp_plot(results, cases, labels, solved, span, min_gwh=COMP_MIN_GWH, min_sh
     return fig
 
 
+def power_shift(energy, year, case, base_case):
+    """Natural-direction electricity changes from the existing event-energy cache.
+
+    Keep ALL cable changes, including the cut ones. Net production is supply minus
+    use for bidirectional technology groups; own-use groups show use minus supply.
+    Storage includes V2G, consistent with the compensation cache. No import-loss
+    normalisation, capacity threshold or synthetic balance-residual component.
+    """
+    data = energy[energy.weather_year.eq(year) & energy.kind.isin(["supply", "use", "link", "storage"])]
+    c, b = data[data.case.eq(case)], data[data.case.eq(base_case)]
+    if c.empty or b.empty:
+        return None
+    values = c.groupby(["kind", "group"]).GWh.sum().sub(
+        b.groupby(["kind", "group"]).GWh.sum(), fill_value=0)
+    colors = c.drop_duplicates("group").set_index("group").color.combine_first(
+        b.drop_duplicates("group").set_index("group").color)
+
+    def color(group, default="#a6a6a6"):
+        value = colors.get(group)
+        return value if isinstance(value, str) and value.startswith("#") else default
+
+    def part(kind):
+        return values.xs(kind) if kind in values.index.get_level_values(0) else pd.Series(dtype=float)
+
+    supply, use = part("supply"), part("use")
+    out, style = {}, {}
+    for group in supply.index.union(use.index):
+        own_use = group in USE_ORDER and group not in SUPPLY_ORDER
+        change = float(supply.get(group, 0) - use.get(group, 0))
+        out[group] = -change if own_use else change
+        style[group] = ("#dd2e23", False) if group == SHED else (color(group), own_use)
+    for group, value in part("link").items():
+        name = f"Import: {group}"
+        out[name], style[name] = float(value), (color(group), False)
+    for group, value in part("storage").items():
+        out[group], style[group] = float(value), (color(group, "#7f7f7f"), False)
+    return pd.Series(out, dtype=float), style
+
+
+def power_plot(results, cases, labels, solved, span):
+    # Lazy import: fuel compensation also imports shared constants from this module.
+    from scripts.plot_fuel_compensation import shift_plot
+
+    positions = x_positions(cases)
+    fig = shift_plot(results, cases, labels, solved, span, "electricity output and use",
+                     positions=positions)
+    fig.axes[0].set_xticks([positions[c] for c in cases], case_ticks(cases, labels), fontsize=8.5)
+    return fig
+
+
 def heat_shift(energy, year, case, base_case):
     """Change of the region's heat production per source vs the same-year base case over
     the window (GWh, case minus base, natural signs: + = turned up, - = turned down).
@@ -534,7 +590,7 @@ def main(*config_paths, variant=None):
         return
     windows = {(c["year"], c["hours"]): (c["start"], c["end"]) for c in event_cells(cfg)
                if c["variant"] == variant}
-    comp_rows, heat_rows = [], []
+    comp_rows, heat_rows, power_rows = [], [], []
     for year in ordered_years(cfg):
         for hours in sorted(int(h) for h in energy.duration_hours.unique()):
             e = energy[(energy.weather_year == year) & (energy.duration_hours == hours)]
@@ -544,6 +600,8 @@ def main(*config_paths, variant=None):
             span = (f"{duration_label(hours)} outage, {start:%d %b} – "
                     f"{end - pd.Timedelta(hours=1):%d %b}")
             cases = list(dict.fromkeys(c for c in e.case if c != BASE))
+            if not cases:
+                continue
             solved = set(e.case)
             min_gwh = COMP_MIN_GWH * hours / 2160
             stem = f"{label}_{variant}_{year}_{hours}h"
@@ -561,6 +619,16 @@ def main(*config_paths, variant=None):
             fig.savefig(fig_dir / f"compensation_{stem}.png", dpi=200, bbox_inches="tight")
             plt.close(fig)
 
+            results = {c: power_shift(e, year, c, BASE) for c in cases if c in solved}
+            power_rows += [{"variant": variant, "weather_year": year, "duration_hours": hours,
+                            "event_start": start, "event_end": end, "case": c,
+                            "technology": group, "GWh": value, "is_use": r[1][group][1]}
+                           for c, r in results.items() if r for group, value in r[0].items()]
+            fig = power_plot(results, cases, labels, solved, span)
+            for suffix in ("png", "svg"):
+                fig.savefig(fig_dir / f"power_shift_{stem}.{suffix}", dpi=200, bbox_inches="tight")
+            plt.close(fig)
+
             results = {c: heat_shift(e, year, c, BASE) for c in cases if c in solved}
             heat_rows += [{"weather_year": year, "duration_hours": hours, "case": c,
                            "source": g, "GWh": v}
@@ -568,11 +636,12 @@ def main(*config_paths, variant=None):
             fig = heat_plot(results, cases, labels, solved, span)
             fig.savefig(fig_dir / f"heat_shift_{stem}.png", dpi=200, bbox_inches="tight")
             plt.close(fig)
-            print(f"wrote compensation_{stem}.png and heat_shift_{stem}.png")
+            print(f"wrote compensation_{stem}.png, power_shift_{stem}.png/.svg and heat_shift_{stem}.png")
     pd.DataFrame(comp_rows).round(3).to_csv(fig_dir / f"compensation_{label}_{variant}.csv",
                                             index=False)
     pd.DataFrame(heat_rows).round(3).to_csv(fig_dir / f"heat_shift_{label}_{variant}.csv",
                                             index=False)
+    pd.DataFrame(power_rows).to_csv(fig_dir / f"power_shift_{label}_{variant}.csv", index=False)
 
 
 if __name__ == "__main__":

@@ -23,7 +23,8 @@
 #   eventcapacity plot_shedding_event_capacity.py  minimum ideal firm MW to limit
 #                                             consecutive shedding, per weather year
 #   fueleventcapacity plot_shedding_event_capacity.py  same for fuel electricity and heat
-#   compensation plot_compensation.py         ALL variants, compensation + heat shift per year/duration
+#   compensation plot_compensation.py         ALL variants, compensation + electricity
+#                                             shift (GWh) + heat shift per year/duration
 #   spare        plot_spare_capacity.py       2025, all 3 cables out for 90 days, per year
 #   setter       plot_price_setter.py         2025, 30/90 days, per year: price-setter on DK2's
 #                                             AC and LV bus (8 cases); + no outage vs all 3 out

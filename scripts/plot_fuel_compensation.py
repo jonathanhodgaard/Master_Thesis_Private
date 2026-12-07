@@ -375,8 +375,9 @@ def shift_order(names):
     return sorted(names, key=rank)
 
 
-def shift_plot(results, cases, labels, solved, span, what, min_frac=0.01, min_inside=0.05):
-    """One column per fuel case: change per technology (GWh, case minus same-year
+def shift_plot(results, cases, labels, solved, span, what, min_frac=0.01, min_inside=0.05,
+               positions=None):
+    """One column per case: change per technology (GWh, case minus same-year
     no-disruption run over the event window `span`), above 0 turned up, below 0 turned
     down. Cross-hatched = own use (a use turned up is MORE demand). Changes below
     min_frac of the largest column are merged."""
@@ -398,7 +399,7 @@ def shift_plot(results, cases, labels, solved, span, what, min_frac=0.01, min_in
                                else pd.Series(dtype=float)])
     order = shift_order({g for s in merged.values() for g in s.index})
 
-    pos = x_positions(cases)
+    pos = positions if positions is not None else x_positions(cases)
     fig, ax = plt.subplots(figsize=(12.5, 6.2), constrained_layout=True)
     tops, bottoms, notes = [0.0], [0.0], []
     for case in cases:
