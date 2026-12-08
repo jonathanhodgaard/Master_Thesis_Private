@@ -24,8 +24,9 @@ over the SAME event hours:
 Next to each compensation figure, a shift figure in GWh (power_shift for electricity,
 heat_shift for district heat): the change of every technology vs the no-disruption run
 over the event window, in its own direction (above 0 turned up, below 0 turned down; the
-cut plants show as turned down, own use cross-hatched). No 100 % basis, so every fuel
-case gets a column, also oil.
+cut plants show as turned down, own use cross-hatched). Cables are split into gross
+"Import: <cable>" and "Export: <cable>" (export cross-hatched), so less export never
+shows as more import. No 100 % basis, so every fuel case gets a column, also oil.
 
 Columns only when the lost output is at least 100 GWh x (event hours / 2160), as in the
 interconnector plot; smaller losses (e.g. oil, which DK2 hardly burns for power or
@@ -339,12 +340,15 @@ def shift(e, case):
       producers, storage, load shedding   change of net output into the buses
       Import: <cable>                     change of net import
       own use (demand, power-to-heat, EV charging; hatched)   change of use
+      Import: <cable> / Export: <cable>   change of the GROSS flow into / out of DK2
+                                          (export hatched, like own use: + = more out)
+    Cables are split so that less export never shows as more import.
     The cut plants are in their own group (e.g. Biomass CHP turned down).
     Returns (Series name -> GWh, {name: (color, use group)}) or None."""
     c, b = e[e.case == case], e[e.case == BASE]
     if b.empty or c.empty:
         return None
-    num = ["net_GWh", "neg_GWh"]
+    num = ["net_GWh", "pos_GWh", "neg_GWh"]
     case_, base = c.set_index("column"), b.set_index("column")
     cols = case_.index.union(base.index)
     d = case_[num].reindex(cols).fillna(0.0) - base[num].reindex(cols).fillna(0.0)
@@ -352,13 +356,18 @@ def shift(e, case):
     color = case_.color.combine_first(base.color)
     out, style = {}, {}
     for g, part in d.groupby(group):
-        use = g in USE_ONLY
-        name = f"Import: {g}" if is_interconnector(g) else g
-        out[name] = float(part.neg_GWh.sum() if use else part.net_GWh.sum())
         col = color[group == g]
         col = col[col.astype(str).str.startswith("#")]
-        style[name] = (("#dd2e23", False) if g == SHED else
-                       (col.iloc[0] if len(col) else "#a6a6a6", use))
+        col = col.iloc[0] if len(col) else "#a6a6a6"
+        if is_interconnector(g):   # gross flows: into DK2 and out of DK2
+            for name, value, hatched in ((f"Import: {g}", part.pos_GWh.sum(), False),
+                                         (f"Export: {g}", part.neg_GWh.sum(), True)):
+                if value != 0:
+                    out[name], style[name] = float(value), (col, hatched)
+            continue
+        use = g in USE_ONLY
+        out[g] = float(part.neg_GWh.sum() if use else part.net_GWh.sum())
+        style[g] = ("#dd2e23", False) if g == SHED else (col, use)
     return pd.Series(out, dtype=float), style
 
 
@@ -369,6 +378,8 @@ def shift_order(names):
             return (3, 0, name)
         if name in USE_ONLY:
             return (1, USE_ONLY.index(name), name)
+        if name.startswith("Export: "):   # flows out of DK2, next to own use
+            return (1, len(USE_ONLY), name)
         if name == SMALL:
             return (2, 0, name)
         return (0, SUPPLY_ORDER.index(g) if g in SUPPLY_ORDER else len(SUPPLY_ORDER), name)
@@ -524,9 +535,14 @@ def main(*config_paths, variant=None):
                 shift_rows += [{"weather_year": year, "duration_hours": hours, "kind": kind,
                                 "case": c, "technology": g, "GWh": v}
                                for c, r in shifts.items() if r for g, v in r[0].items()]
+                extra = {} if kind != "electricity" else {"legend_title":
+                         "each technology in its own direction\n"
+                         "cross-hatched = DK2's own use or export\n"
+                         "(above 0 = more demand / more export)\n"
+                         "Import / Export = gross cable flows"}
                 fig = shift_plot(shifts, cases, labels, solved, span,
                                  "electricity output and use" if kind == "electricity"
-                                 else "district heat output and use")
+                                 else "district heat output and use", **extra)
                 fig.suptitle(f"{title} in {label}: what is turned up and down during the fuel "
                              f"cut ({variant}, weather {year})", fontsize=10)
                 name = "power_shift" if kind == "electricity" else "heat_shift"
