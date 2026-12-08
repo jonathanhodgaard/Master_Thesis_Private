@@ -1,4 +1,4 @@
-"""Fuel profit and setter runner selections preserve all nine cuts and the baseline."""
+"""Fuel profit keeps all nine cuts; the fuel price-setter keeps the baseline and -100 % cuts."""
 from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
@@ -62,15 +62,20 @@ def test_2025_reference_weather_all_fuel_cases(tmp_path, monkeypatch, module):
     assert set(results.variant.astype(str)) == {"2025"}
     assert set(results.weather_year) == {reference}
     assert set(results.duration_hours) == {720, 2160}
-    assert len(loaded) == 18  # nine existing files x two selected durations
-    assert set(results.case) == (set(cases) - {"biomass_66pct"}) | ({module.BASE} if module is setter else set())
+    full_cuts = [c for c in cases if c.endswith("_100pct")]
+    if module is profit:
+        assert len(loaded) == 18  # nine existing files x two selected durations
+        assert set(results.case) == set(cases) - {"biomass_66pct"}
+    else:   # price-setter: only no fuel cut and the -100 % cuts are loaded and drawn
+        assert len(loaded) == 8   # four files x two selected durations
+        assert set(results.case) == {module.BASE, *full_cuts}
     if module is profit:
         assert results.delta_keur_per_MW.eq(.1).all()
         assert results.delta_pct.eq(10).all()
         assert len(list(directory.glob("*.png"))) == 2
     else:
         assert set(results.bus) == {"AC", "LV"}
-        assert rendered.count(tuple([module.BASE, *cases])) == 4
+        assert rendered.count(tuple([module.BASE, *full_cuts])) == 4
         for focus in ("gas_100pct", "oil_100pct", "biomass_100pct"):
             assert rendered.count((module.BASE, focus)) == 2
         assert not list(directory.glob("*all_years*"))

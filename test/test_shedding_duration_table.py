@@ -79,7 +79,7 @@ def test_cached_baseline_prices_follow_each_event_window(tmp_path, monkeypatch):
     assert not ax.get_title()
     assert not fig.texts
     assert all(text.get_fontweight() == "normal" for text in ax.texts)
-    assert all(len(text.get_text().splitlines()) == 4
+    assert all(len(text.get_text().splitlines()) == 3
                for text in ax.texts if text.get_text() != "not solved")
     assert any(patch.get_hatch() for patch in ax.patches)
     plt.close(fig)
