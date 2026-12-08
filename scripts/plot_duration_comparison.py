@@ -4,8 +4,8 @@
 
 The duration version of plot_spread_comparison.py, same grid as plot_duration_spread.py.
 Standalone (not part of the Snakemake workflow). One figure:
-  rows    = peak load shedding (MW), energy not served (GWh, symlog), hours with load
-            shedding (symlog)
+  rows    = peak load shedding (MW), energy not served (GWh), hours with load shedding,
+            all on linear y-axes
   columns = the no-outage baseline (reference), then each case (SE, DE, DK1, pairs, all)
   x-axis  = outage duration (1 hour, 1 day, 1 week, 30 days, 90 days)
   marks   = dots coloured by network, side by side within a duration; every solved
@@ -36,7 +36,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.disruption_plot_helpers import load_config  # noqa: E402
-from scripts.plot_duration_spread import LINTHRESH, PANELS, collect, short_label  # noqa: E402
+from scripts.plot_duration_spread import PANELS, collect, short_label  # noqa: E402
 from scripts.disruption_plot_helpers import BASE, CONFIGS, case_label  # noqa: E402
 
 # variant -> (legend name, colour); colours as plot_spread_comparison.py (Okabe-Ito)
@@ -71,6 +71,7 @@ def plot_comparison(t, variants, n_years, cases, durations, labels, title):
             pos = xs
         for i, (col, ylabel) in enumerate(PANELS):
             ax = axes[i, j]
+            ylabel = ylabel.replace(", symlog", "").replace(" (symlog)", "")
             for h, g in sub.groupby("duration_hours"):
                 if len(g) > 1:   # min-max bar over all networks and weather years
                     ax.plot([pos[h]] * 2, [g[col].min(), g[col].max()], color="#d9d9d9",
@@ -82,8 +83,6 @@ def plot_comparison(t, variants, n_years, cases, durations, labels, title):
                 ax.scatter([pos[h] + offset[v] for h in g.duration_hours], g[col], s=24,
                            color=network(v)[1], edgecolor="white", lw=0.6, zorder=3,
                            clip_on=False)
-            if col in LINTHRESH:
-                ax.set_yscale("symlog", linthresh=LINTHRESH[col], linscale=0.5)
             ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f}"
                                                            if v >= 1 or v == 0 else f"{v:g}"))
             ax.grid(axis="y", color="#e6e6e6", lw=0.6)
@@ -106,7 +105,7 @@ def plot_comparison(t, variants, n_years, cases, durations, labels, title):
         axes[0, j].set_title(f"{name}\n[{solved}/{len(variants) * n_years} runs]", fontsize=9)
     for i, (col, _) in enumerate(PANELS):   # shared row limits from all panels, set once
         top = float(t[col].max()) if len(t) else 0.0
-        top = (top * 2.0 if col in LINTHRESH else top * 1.08) if top > 0 else 1.0
+        top = top * 1.08 if top > 0 else 1.0
         axes[i, 0].set_ylim(0, max(top, 1.0))
     handles = [plt.Line2D([], [], marker="o", ls="", ms=6, color=network(v)[1],
                           mec="white") for v in variants]
