@@ -10,9 +10,10 @@ disruption.default_weather_year only):
             0.1 MW) in ANY hour of the whole simulated year, also outside the event
             (e.g. while storage refills afterwards); light grey otherwise.
             Unsolved cells are hatched and labelled, distinct from zero shedding.
-            Every solved cell reports peak shedding (MW), energy not served (MWh),
-            hours with shedding (all over the whole simulated year), and the mean
-            electricity price over [event_start, event_end), including scarcity hours.
+            Every solved cell reports peak shedding (MW), energy not served (MWh) and
+            hours with shedding (all over the whole simulated year). The CSV also
+            holds the mean electricity price over [event_start, event_end), including
+            scarcity hours (not drawn in the cells; used by plot_weather_comparison.py).
             Prices are weighted by snapshot duration, not demand. The price bus is
             plotting.shedding_table.price_bus (default: plotting.region, DK2's AC bus).
             Heat tables use ONLY urban central heat buses. Mean heat price is the
@@ -20,7 +21,7 @@ disruption.default_weather_year only):
             including scarcity/negative prices. Zero-demand heat hours are excluded.
 A second figure per variant and weather year has only the focus case
 (plotting.shedding_table.focus_case, default se_de_dk1 = all three cables out), one cell
-per duration, with the same four metrics. Both figures omit titles and explanatory
+per duration, with the same three metrics. Both figures omit titles and explanatory
 footers, keeping only row/column labels and a short colour legend.
 The baseline row is the same no-outage run in every column: if it is red, shedding in a
 case is not (only) caused by the outage.
@@ -89,7 +90,8 @@ def network_results(n, region, noise, price_bus):
 
 
 def table_plot(t, cases, durations, labels):
-    """Four metrics per cell, with colour indicating whole-year shedding only."""
+    """Three metrics per cell (peak, ENS, hours), with colour indicating whole-year
+    shedding only. The mean event price stays in the CSVs but is not drawn."""
     fig, ax = plt.subplots(figsize=(2.15 * len(durations) + 2.2, 0.82 * len(cases) + 0.7),
                            constrained_layout=True)
     for i, case in enumerate(cases):
@@ -100,12 +102,9 @@ def table_plot(t, cases, durations, labels):
                 color, text, hatch = MISSING, "not solved", "///"
             else:
                 color, hatch = (RED if row.shed else ZERO), None
-                price = row.mean_price_EUR_per_MWh
-                price_text = f"{price:,.0f} €/MWh" if pd.notna(price) else "n/a"
                 text = (f"Peak: {row.peak_MW:,.0f} MW\n"
                         f"ENS: {row.ens_MWh:,.0f} MWh\n"
-                        f"Hours: {int(row.shedding_hours):,} h\n"
-                        f"Mean price: {price_text}")
+                        f"Hours: {int(row.shedding_hours):,} h")
             ax.add_patch(plt.Rectangle((j, y), 1, 1, facecolor=color,
                                       edgecolor="#b8bdc2" if hatch else "white",
                                       lw=0.5 if hatch else 2, hatch=hatch))

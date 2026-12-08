@@ -77,7 +77,7 @@ def test_all_fuel_cases_both_network_variants_and_missing_results(tmp_path, monk
     ax = fig.axes[0]
     assert not ax.get_title() and not fig.texts
     assert all(t.get_fontweight() == "normal" for t in ax.texts)
-    assert all(len(t.get_text().splitlines()) == 4 for t in ax.texts if t.get_text() != "not solved")
+    assert all(len(t.get_text().splitlines()) == 3 for t in ax.texts if t.get_text() != "not solved")
     assert ax.patches[0].get_facecolor() == matplotlib_rgba(ZERO)
     assert ax.patches[12].get_facecolor() == matplotlib_rgba(RED)  # gas -100%, first duration
     plt.close(fig)

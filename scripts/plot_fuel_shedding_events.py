@@ -46,7 +46,7 @@ from scripts.disruption_plot_helpers import (  # noqa: E402
 )
 from scripts.plot_fuel_duration_boxes import CONFIGS, collect  # noqa: E402
 from scripts.plot_fuel_duration_spread import KINDS  # noqa: E402
-from scripts.plot_shedding_events import events_plot, find_events, length_bins  # noqa: E402
+from scripts.plot_shedding_events import events_plot, find_events, length_bins, needs_log  # noqa: E402
 
 DEFAULT_HOURS = [2160]
 PEAK_LABELS = {"electricity": "peak missing capacity\nin the event (MW)",
@@ -112,12 +112,15 @@ def main(*config_paths):
                 title = (f"{case_label(case, labels)}, {duration_label(hours)} fuel cut: "
                          f"{what} events, {title_kind} in {label}, whole year, {variant} "
                          f"[{solved.weather_year.nunique()}/{len(years)} weather years solved]")
-                fig = events_plot(ev, years, colors, max_len, max_share, max_peak, title,
-                                  what=what, peak_label=PEAK_LABELS[kind])
-                png = fig_dir / f"fuel_shedding_events_{label}_{kind}_{variant}_{case}_{hours}h.png"
-                fig.savefig(png, dpi=200, bbox_inches="tight")
-                plt.close(fig)
-                print(f"wrote {png}")
+                # a log x-axis figure always gets a linear companion (suffix _linear)
+                for linear in ([False, True] if needs_log(max_len) else [False]):
+                    fig = events_plot(ev, years, colors, max_len, max_share, max_peak, title,
+                                      what=what, peak_label=PEAK_LABELS[kind], linear=linear)
+                    png = fig_dir / (f"fuel_shedding_events_{label}_{kind}_{variant}_{case}_"
+                                     f"{hours}h{'_linear' if linear else ''}.png")
+                    fig.savefig(png, dpi=200, bbox_inches="tight")
+                    plt.close(fig)
+                    print(f"wrote {png}")
 
 
 if __name__ == "__main__":

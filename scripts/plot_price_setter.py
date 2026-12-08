@@ -5,8 +5,9 @@ price-setter of each hour, separately for the AC (transmission) bus and the low-
 Standalone (not part of the Snakemake workflow); run by scripts/run_duration_plots.sh
 (step `setter`). Event dates come from the baseline analysis (event_windows.csv): one
 window per weather year and duration, shared by every case of that duration.
-Fuel campaigns use the same classification (step fuelsetter), with nine fuel cases
-plus baseline, and whole-year focus pairs for each of gas/oil/biomass at 100% cuts.
+Fuel campaigns use the same classification (step fuelsetter), with only the no-fuel-cut
+baseline and the gas/oil/biomass -100 % cuts (4 panels; the 33/66 % cases are neither
+loaded nor written to the CSVs), and whole-year focus pairs for each 100 % cut.
 --variant 2025 --reference-year selects only 2025 and the reference weather year.
 
 Figures (variant plotting.price_setter.variant, default disruption.default_variant):
@@ -472,9 +473,12 @@ def main(*config_paths, variant=None, reference_year=False):
     for cell in event_cells(cfg):
         if cell["variant"] != variant or cell["hours"] not in durations:
             continue
-        cases, cells = list(cell["paths"]), {"AC": {}, "LV": {}}
+        paths = cell["paths"]
+        if cfg["campaign"] == "fuel":   # only no fuel cut and the -100 % cuts (4 panels)
+            paths = {c: p for c, p in paths.items() if c == BASE or c.endswith("_100pct")}
+        cases, cells = list(paths), {"AC": {}, "LV": {}}
         year_cells, year_span = {"AC": {}, "LV": {}}, {}   # focus figure: the whole year
-        for case, path in cell["paths"].items():
+        for case, path in paths.items():
             if not path.exists():
                 print(f"not solved yet: {path}")
                 continue

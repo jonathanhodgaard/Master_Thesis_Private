@@ -5,8 +5,9 @@ Case-by-duration tables per configured network variant and weather year, plus
 case-by-weather-year tables per variant and duration. Rows are the
 no-disruption baseline plus oil/gas/biomass at 33/66/100% restrictions; columns are
 configured event durations. Light grey = zero shedding; soft red = shedding;
-hatched = not solved. All solved cells show four regular-weight lines:
-peak MW, unserved MWh, shedding hours and mean event price (EUR/MWh).
+hatched = not solved. All solved cells show three regular-weight lines:
+peak MW, unserved MWh and shedding hours. The mean event price (EUR/MWh) is
+written to the CSV only, not drawn.
 
 Shedding metrics cover the WHOLE simulated year, including outside-event effects.
 Prices cover [event_start, event_end), including scarcity and negative prices.
@@ -47,7 +48,7 @@ CONFIGS = ["config/config.disruption_common.yaml", "config/config.fuel_disruptio
 
 
 def shedding(n, region, noise):
-    """Legacy two-metric API; the table uses network_results for all four metrics."""
+    """Legacy two-metric API; the table uses network_results for its metrics."""
     return {kind: values[:2] for kind, values in sector_shedding(n, region, noise).items()}
 
 

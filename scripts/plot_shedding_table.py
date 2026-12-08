@@ -4,8 +4,9 @@
 All configured outage durations are included; plotting.shedding_table.duration_hours
 can select a single duration or a list. All configured networks and weather years
 are included. Light grey = zero shedding; soft red = shedding; hatched = unsolved.
-Each solved cell shows peak MW, annual ENS (MWh), annual shedding hours, and the
-mean price during that weather year's event window (including scarcity prices).
+Each solved cell shows peak MW, annual ENS (MWh) and annual shedding hours. The
+CSV also holds the mean price during that weather year's event window (including
+scarcity prices); it is not drawn in the cells.
 
 Heat uses ONLY urban-central buses, with hourly demand-weighted bus prices then
 an event-duration-weighted mean over hours with heat demand. Electricity uses the
@@ -47,7 +48,7 @@ def shedding(n, region, noise):
 
 
 def table_plot(t, cases, years, windows=None, labels=None, title=None):
-    """Use the common four-metric cell layout, with weather years as the columns.
+    """Use the common three-metric cell layout, with weather years as the columns.
 
     windows/title remain accepted for older callers, but are intentionally omitted
     from the figure. Imports are lazy because duration/spread scripts use shedding().

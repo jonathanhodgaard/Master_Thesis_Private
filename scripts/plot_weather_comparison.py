@@ -35,6 +35,8 @@ Outputs: {output_root}/{campaign}/plots/weather_comparison/ PNG, SVG and metric 
   duration_dots_<label>_combined_<case>     combined electricity/heat 2x4 figure
   duration_dots_<label>_<kind>_<case>       individual four-panel duration figure
   weather_dots_<label>_<kind>_<case>_<h>h   absolute paired weather-year figure
+                                            (symlog when --symlog / symlog: true)
+  weather_dots_<label>_<kind>_<case>_<h>h_linear   linear companion, only with symlog on
 """
 import argparse
 import gc
@@ -359,11 +361,15 @@ def main(argv=None):
                 selected = data[data.duration_hours.eq(hours)]
                 if selected.empty:
                     continue
-                fig, mismatch = weather_dots(selected, variants, years, args.symlog or opts.get("symlog", False))
-                fig.suptitle(f"{title}, {short_label(hours)}", fontsize=11, y=.98)
-                if mismatch:
-                    print(f"WARNING: event windows differ across networks for {case}, {hours} h; unmatched dots not connected.")
-                save(fig, directory / f"weather_dots_{label}_{kind}_{case}_{hours}h.png")
+                # a symlog figure always gets a linear companion (suffix _linear)
+                symlog = bool(args.symlog or opts.get("symlog", False))
+                for log in ([True, False] if symlog else [False]):
+                    fig, mismatch = weather_dots(selected, variants, years, log)
+                    fig.suptitle(f"{title}, {short_label(hours)}", fontsize=11, y=.98)
+                    if mismatch and log == symlog:
+                        print(f"WARNING: event windows differ across networks for {case}, {hours} h; unmatched dots not connected.")
+                    suffix = "_linear" if symlog and not log else ""
+                    save(fig, directory / f"weather_dots_{label}_{kind}_{case}_{hours}h{suffix}.png")
 
 
 if __name__ == "__main__":

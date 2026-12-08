@@ -84,6 +84,6 @@ def test_weather_tables_all_variants_both_kinds_and_matching_event_prices(tmp_pa
     assert not ax.get_title() and not fig.texts
     assert [t.get_text() for t in ax.get_xticklabels()] == [years[0] + " (reference)", years[1]]
     assert all(t.get_fontweight() == "normal" for t in ax.texts)
-    assert all(len(t.get_text().splitlines()) == 4 for t in ax.texts if t.get_text() != "not solved")
+    assert all(len(t.get_text().splitlines()) == 3 for t in ax.texts if t.get_text() != "not solved")
     assert any(p.get_hatch() for p in ax.patches)
     plt.close(fig)

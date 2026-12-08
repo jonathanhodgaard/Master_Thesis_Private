@@ -24,6 +24,8 @@ not in it are read and added. Run from the repository root, config files merged 
 
 Output: {output_root}/interconnector/plots/shedding_events/
     shedding_events_<label>_<variant>_<case>_<hours>h.png
+    shedding_events_<label>_<variant>_<case>_<hours>h_linear.png   only when the figure
+        above has a log x-axis (events > 48 h): same bins on a linear x-axis
     shedding_events_<label>_<variant>.csv     one row per event
 """
 import sys
@@ -81,18 +83,25 @@ def length_bins(max_len):
     return np.array(sorted({e for e in edges if e <= max_len} | {max_len + 1}))
 
 
+def needs_log(max_len):
+    """True if events_plot draws a log x-axis by default (events longer than LINEAR_MAX)."""
+    return max_len > LINEAR_MAX
+
+
 def events_plot(ev, years, colors, max_len, max_share, max_peak, title, what="load shedding",
-                peak_label="peak missing capacity\nin the event (MW)"):
+                peak_label="peak missing capacity\nin the event (MW)", linear=False):
     """Two panels, all weather years pooled, x = event length (h):
     top    = share of the case's shedding hours in events of that length, stacked by year
              (events up to LINEAR_MAX h: one bar per hour; longer: binned, log x-axis);
              number above a bar = events in that length bin, all years
     bottom = one dot per event: peak missing MW
     legend (weather years) below the figure
+    linear=True: same bins, but a linear x-axis (the companion of a log figure).
     """
     total_h = ev.length_h.sum()
     edges = length_bins(max_len)
-    log = max_len > LINEAR_MAX
+    binned = needs_log(max_len)
+    log = binned and not linear
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 7), sharex=True, constrained_layout=True,
                                    gridspec_kw={"height_ratios": [1, 1.3]})
     bottom = np.zeros(len(edges) - 1)
@@ -103,10 +112,11 @@ def events_plot(ev, years, colors, max_len, max_share, max_peak, title, what="lo
             continue
         hours = np.histogram(e.length_h, bins=edges, weights=e.length_h)[0]
         share = hours / total_h * 100
-        if log:   # bars span their bin on the log axis
+        if binned:   # bars span their bin (log or linear axis)
             ax1.bar(edges[:-1], share, bottom=bottom, width=np.diff(edges) * 0.9,
                     align="edge", color=colors[year], label=year, edgecolor="white", lw=0.4)
-            x = e.length_h * np.exp(rng.uniform(-0.06, 0.06, len(e)))
+            x = (e.length_h * np.exp(rng.uniform(-0.06, 0.06, len(e))) if log
+                 else e.length_h + rng.uniform(-0.18, 0.18, len(e)))
         else:
             ax1.bar(edges[:-1], share, bottom=bottom, width=0.8, color=colors[year],
                     label=year, edgecolor="white", lw=0.4)
@@ -117,6 +127,8 @@ def events_plot(ev, years, colors, max_len, max_share, max_peak, title, what="lo
     counts = np.histogram(ev.length_h, bins=edges)[0]
     if log:   # middle of the bar (bars span 90 % of their bin, log axis)
         x_mid = np.sqrt(edges[:-1] * (edges[:-1] + np.diff(edges) * 0.9))
+    elif binned:   # middle of the bar on a linear axis
+        x_mid = edges[:-1] + np.diff(edges) * 0.45
     else:
         x_mid = edges[:-1].astype(float)
     for x, top, n in zip(x_mid, bottom, counts):   # number of events above each bar
@@ -145,6 +157,11 @@ def events_plot(ev, years, colors, max_len, max_share, max_peak, title, what="lo
         ax2.set_xlim(0.9, edges[-1] * 1.05)
         ax2.set_xlabel(f"event length (consecutive hours with {what}, log scale; "
                        "bars: grouped lengths)")
+    elif binned:
+        ax2.set_xlabel(f"event length (consecutive hours with {what}, linear scale; "
+                       "bars: grouped lengths)")
+        ax2.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=15))
+        ax2.set_xlim(0, edges[-1] * 1.02)
     else:
         ax2.set_xlabel(f"event length (consecutive hours with {what})")
         if max_len <= 30:
@@ -215,11 +232,15 @@ def main(*config_paths):
             title = (f"{case_label(case, labels)}, {duration_label(hours)} outage: load-shedding "
                      f"events in {label} over the whole year, {variant} "
                      f"[{solved.weather_year.nunique()}/{len(years)} weather years solved]")
-            fig = events_plot(ev, years, colors, max_len, max_share, max_peak, title)
-            png = fig_dir / f"shedding_events_{label}_{variant}_{case}_{hours}h.png"
-            fig.savefig(png, dpi=200, bbox_inches="tight")
-            plt.close(fig)
-            print(f"wrote {png}")
+            # a log x-axis figure always gets a linear companion (suffix _linear)
+            for linear in ([False, True] if needs_log(max_len) else [False]):
+                fig = events_plot(ev, years, colors, max_len, max_share, max_peak, title,
+                                  linear=linear)
+                png = fig_dir / (f"shedding_events_{label}_{variant}_{case}_{hours}h"
+                                 f"{'_linear' if linear else ''}.png")
+                fig.savefig(png, dpi=200, bbox_inches="tight")
+                plt.close(fig)
+                print(f"wrote {png}")
 
 
 if __name__ == "__main__":
