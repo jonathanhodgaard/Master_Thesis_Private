@@ -189,6 +189,21 @@ source-file freshness checks remain enforced.
 
 ## Outputs and plotting
 
+Run `sbatch run_duration_plots.sbatch refspread fuelrefspread` for the
+single-weather duration plots: **2025 network, 2013-2014 weather only**, all
+configured cases and durations. Both steps are included in the default full
+plotting run. `refspread` plots interconnector electricity shedding;
+`fuelrefspread` plots electricity and urban-central district-heat shedding.
+Each figure retains the small original title and three metric rows, with
+linear absolute-value axes on the left and baseline-relative percent axes on
+the right. Grey bars run from zero to the single weather-year value; missing
+runs use a separate cross marker. Metrics cover the whole simulated year.
+PNG, SVG and the selected metric CSV are saved under
+`<output_root>/<campaign>/plots/reference_duration/`, with `2025_2013-2014`
+in the filenames. Logs are `logs/duration_plots/refspread.log` and
+`logs/duration_plots/fuelrefspread.log`. Existing multi-weather spread plots
+and caches are retained.
+
 Run `sbatch run_duration_plots.sbatch capacities` to plot installed DK2
 capacities from every `disruption.variants.*.base_network`. This step is also
 included in the default full plotting run and does not require disruption

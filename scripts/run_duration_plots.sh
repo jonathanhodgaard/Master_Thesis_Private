@@ -18,6 +18,9 @@
 #                                             peak MW, ENS, hours, event-mean price; + focus row
 #                                             (PNG and SVG, no titles)
 #   spread       plot_duration_spread.py      per variant, all weather years; + reference vs all 3 out
+#   refspread    plot_reference_duration.py   2025, 2013-2014 only, all interconnector cases/durations;
+#                                             linear axes, grey zero-to-value bars, right-hand %
+#   fuelrefspread plot_reference_duration.py  same for every fuel cut; electricity + district heat
 #   comparison   plot_duration_comparison.py  2025 vs 2035 vs 2035 + V2G
 #   weathercompare plot_weather_comparison.py all networks: paired weather-year dots;
 #                                             linear duration plots: electricity/urban-central
@@ -86,7 +89,7 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(capacities table durtable spread comparison weathercompare boxes events eventcapacity compensation spare setter profit fuelsetter fuelprofit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelcomparison fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
+ALL_STEPS=(capacities table durtable spread refspread comparison weathercompare boxes events eventcapacity compensation spare setter profit fuelsetter fuelprofit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelrefspread fuelcomparison fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
 
 dry_run=false
 steps=()
@@ -124,6 +127,8 @@ for step in "${steps[@]}"; do
     table)        run table "$PY" scripts/plot_shedding_table.py "${IC[@]}" ;;
     durtable)     run durtable "$PY" scripts/plot_shedding_duration_table.py "${IC[@]}" ;;
     spread)       run spread "$PY" scripts/plot_duration_spread.py "${IC[@]}" ;;
+    refspread)    run refspread "$PY" scripts/plot_reference_duration.py "${IC[@]}" ;;
+    fuelrefspread) run fuelrefspread "$PY" scripts/plot_reference_duration.py "${FUEL[@]}" ;;
     comparison)   run comparison "$PY" scripts/plot_duration_comparison.py "${IC[@]}" ;;
     weathercompare) run weathercompare "$PY" scripts/plot_weather_comparison.py "${IC[@]}" ;;
     fuelweathercompare) run fuelweathercompare "$PY" scripts/plot_weather_comparison.py "${FUEL[@]}" ;;
