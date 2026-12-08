@@ -7,6 +7,9 @@
 #     bash scripts/run_duration_plots.sh table boxes     only the named steps
 #     bash scripts/run_duration_plots.sh --dry-run       print the commands only
 # Steps (in this order):
+#   capacities   plot_base_capacities.py      one DK2 2x2 capacity figure per investment
+#                                             base network: electricity + three heat sectors;
+#                                             output GW + storage GWh (PNG/SVG/CSV)
 #   table        plot_shedding_table.py       cases x weather years, ALL variants/durations;
 #                                             electricity + urban-central heat, grey/red
 #                                             peak, ENS, hours, event-mean price (PNG/SVG)
@@ -83,7 +86,7 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(table durtable spread comparison weathercompare boxes events eventcapacity compensation spare setter profit fuelsetter fuelprofit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelcomparison fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
+ALL_STEPS=(capacities table durtable spread comparison weathercompare boxes events eventcapacity compensation spare setter profit fuelsetter fuelprofit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelcomparison fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
 
 dry_run=false
 steps=()
@@ -117,6 +120,7 @@ variants=$("$PY" -c "from scripts.disruption_plot_helpers import load_config; pr
 
 for step in "${steps[@]}"; do
   case "$step" in
+    capacities)   run capacities "$PY" scripts/plot_base_capacities.py "$COMMON" ;;
     table)        run table "$PY" scripts/plot_shedding_table.py "${IC[@]}" ;;
     durtable)     run durtable "$PY" scripts/plot_shedding_duration_table.py "${IC[@]}" ;;
     spread)       run spread "$PY" scripts/plot_duration_spread.py "${IC[@]}" ;;
