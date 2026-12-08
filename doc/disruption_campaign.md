@@ -189,6 +189,37 @@ source-file freshness checks remain enforced.
 
 ## Outputs and plotting
 
+Run `sbatch run_duration_plots.sbatch refspread fuelrefspread` for the
+single-weather duration plots: **2025 network, 2013-2014 weather only**, all
+configured cases and durations. Both steps are included in the default full
+plotting run. `refspread` plots interconnector electricity shedding;
+`fuelrefspread` plots electricity and urban-central district-heat shedding.
+Each figure retains the small original title and three metric rows, with
+linear absolute-value axes on the left and baseline-relative percent axes on
+the right. Grey bars run from zero to the single weather-year value; missing
+runs use a separate cross marker. Metrics cover the whole simulated year.
+PNG, SVG and the selected metric CSV are saved under
+`<output_root>/<campaign>/plots/reference_duration/`, with `2025_2013-2014`
+in the filenames. Logs are `logs/duration_plots/refspread.log` and
+`logs/duration_plots/fuelrefspread.log`. Existing multi-weather spread plots
+and caches are retained.
+
+Run `sbatch run_duration_plots.sbatch capacities` to plot installed DK2
+capacities from every `disruption.variants.*.base_network`. This step is also
+included in the default full plotting run and does not require disruption
+results. It writes one 2x2 figure per investment reference under
+`<output_root>/base_cases/plots/capacities/` as PNG and SVG, with accompanying
+capacity CSVs. Panels cover AC + low-voltage electricity, urban-central heat,
+urban-decentral heat, and rural heat. Corresponding panels share axis limits
+across variants. Bars show installed output GW; hatched discharge bars also
+show stored GWh before discharge losses. EV energy without V2G export is
+listed in the footer and a separate CSV. Link output efficiencies are applied
+at the supplying port (snapshot-weighted where varying); reverse heat pumps
+already have thermal-output nominal capacity. Bars below 0.1 MW are hidden
+to suppress solver residuals; capacity CSVs retain these values. The standalone
+script `scripts/plot_base_capacities.py` also accepts `--variant`, `--out-dir`,
+and `--min-mw`.
+
 Shared per variant/weather: `network_prepared.nc`, baseline results,
 `event_windows.csv`, `residual_load_hourly.csv`, and the reference MSV summary and
 profiles once. Household shares remain in their original variant-specific input

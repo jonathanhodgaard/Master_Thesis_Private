@@ -14,5 +14,7 @@
 # passes the environment on), e.g. on the login node:
 #     sbatch run_duration_plots.sbatch                  all steps
 #     sbatch run_duration_plots.sbatch table spread     only these steps
+#     sbatch run_duration_plots.sbatch capacities       DK2 base-network capacities only
+#     sbatch run_duration_plots.sbatch refspread fuelrefspread  2025 / 2013-2014 linear plots
 # Steps, options and per-step logs (logs/duration_plots/): scripts/run_duration_plots.sh
 exec bash scripts/run_duration_plots.sh "$@"
