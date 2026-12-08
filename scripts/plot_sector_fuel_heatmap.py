@@ -10,7 +10,7 @@ heatmap per event duration, for one network variant and one weather year.
               industry           gas, solid biomass, naphtha and H2 for industry
               transport          OIL-based transport only: land transport oil, kerosene
                                  for aviation, shipping oil. No EVs (they have no
-                                 shedding generator and are always served) and no
+                                 separately attributable shedding generator) and no
                                  shipping methanol (in 'other fuel demand')
               agriculture        agriculture machinery oil
               hydrogen processes H2 used by conversion processes
@@ -40,6 +40,7 @@ Output: {output_root}/fuel/plots/sector_heatmap/
     sector_heatmap_<label>_<variant>_<year>.csv            one row per run x sector (cache)
 """
 import argparse
+import gc
 import re
 import sys
 from pathlib import Path
@@ -155,7 +156,7 @@ def sector_energy(n, region, start, end):
     return table.groupby("sector", as_index=False).sum()
 
 
-def collect(cfg, variant, year, region, cache_csv):
+def collect(cfg, variant, year, region, cache_csv, durations=None, cases=None):
     """-> (runs, energy). runs: one row per (duration, case) incl. the baseline, with its
     path and whether it is solved. energy: cached sector energies per (path, window)."""
     import pypsa
@@ -171,10 +172,14 @@ def collect(cfg, variant, year, region, cache_csv):
     cfg = {**cfg, "variants": {k: v for k, v in cfg["variants"].items() if str(k) == variant},
            "weather_years": {year: cfg["weather_years"][year]}}
     runs, fresh, keep = [], [], set()
-    networks = {}  # baseline (shared by all durations) + the current case
+    requests = {}  # group all windows per file, so only ONE network is resident
     for cell in event_cells(cfg):
+        if durations is not None and cell["hours"] not in durations:
+            continue
         start, end = str(cell["start"]), str(cell["end"])
         for case, path in cell["paths"].items():
+            if cases is not None and case != BASE and case not in cases:
+                continue
             solved = path.exists()
             runs.append({"hours": cell["hours"], "case": case, "path": str(path),
                          "start": start, "end": end, "solved": solved})
@@ -185,15 +190,19 @@ def collect(cfg, variant, year, region, cache_csv):
             keep.add(key)
             if key in old_keys:
                 continue
-            if str(path) not in networks:
-                print(f"reading {path}")
-                if case != BASE:  # keep the baseline, drop the previous case
-                    base = str(cell["paths"][BASE])
-                    networks = {k: v for k, v in networks.items() if k == base}
-                networks[str(path)] = pypsa.Network(path)
-            table = sector_energy(networks[str(path)], region, cell["start"], cell["end"])
-            fresh.append(table.assign(path=str(path), network_mtime=mtime, start=start, end=end,
-                                      cache_version=CACHE_VERSION))
+            requests.setdefault((str(path), mtime), {})[(start, end)] = (cell["start"], cell["end"])
+    for (path, mtime), windows in requests.items():
+        gc.collect()  # PyPSA networks contain cycles; release the previous one before loading
+        print(f"reading {path}")
+        n = pypsa.Network(path)
+        try:
+            for (start, end), window in windows.items():
+                table = sector_energy(n, region, *window)
+                fresh.append(table.assign(path=path, network_mtime=mtime, start=start, end=end,
+                                          cache_version=CACHE_VERSION))
+        finally:
+            del n
+            gc.collect()
     if old.empty:
         old = pd.DataFrame(columns=CACHE_COLS)
     # Series mask: an empty plain list would select zero COLUMNS instead of zero rows
@@ -348,6 +357,8 @@ def main(argv=None):
         png = fig_dir / f"{stem}_{int(hours)}h.png"
         fig.savefig(png, dpi=200, bbox_inches="tight")
         plt.close(fig)
+        del fig
+        gc.collect()
         print(f"wrote {png}")
 
 

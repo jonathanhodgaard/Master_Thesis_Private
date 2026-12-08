@@ -53,6 +53,28 @@ def duration_label(hours):
     return f"{hours} hour" + ("s" if hours > 1 else "")
 
 
+def urban_central_heat(n, region):
+    """Return urban-central heat demand (MW) and its hourly aggregate bus price.
+
+    Heat prices are demand-weighted across buses WITHIN each hour. Rural and
+    urban-decentral buses are excluded. Zero-demand hours have no aggregate price;
+    missing prices on positive-demand buses remain unavailable, never zero.
+    """
+    import numpy as np
+
+    buses = n.buses.index[(n.buses.location.eq(region) | n.buses.index.to_series().eq(region))
+                         & n.buses.carrier.eq("urban central heat")]
+    names = n.loads.index[n.loads.bus.isin(buses)]
+    demand = n.get_switchable_as_dense("Load", "p_set")[names].mul(-n.loads.loc[names, "sign"])
+    by_bus = demand.clip(lower=0).T.groupby(n.loads.loc[names, "bus"]).sum().T.reindex(
+        index=n.snapshots, columns=buses, fill_value=0)
+    total = by_bus.sum(axis=1)
+    prices = n.buses_t.marginal_price.reindex(index=n.snapshots, columns=buses)
+    incomplete = (by_bus.gt(0) & ~np.isfinite(prices)).any(axis=1)
+    price = (prices.where(by_bus.gt(0), 0) * by_bus).sum(axis=1) / total.where(total.gt(0))
+    return total, price.mask(incomplete)
+
+
 def case_label(stem, labels=None):
     """'se_de' -> 'SE + DE', 'gas_66pct' -> 'gas -66 %'; plotting.case_labels wins."""
     labels = labels or {}

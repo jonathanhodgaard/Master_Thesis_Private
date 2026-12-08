@@ -7,34 +7,58 @@
 #     bash scripts/run_duration_plots.sh table boxes     only the named steps
 #     bash scripts/run_duration_plots.sh --dry-run       print the commands only
 # Steps (in this order):
-#   table        plot_shedding_table.py       3-month outages, cases x weather years, per variant
+#   table        plot_shedding_table.py       cases x weather years, ALL variants/durations;
+#                                             electricity + urban-central heat, grey/red
+#                                             peak, ENS, hours, event-mean price (PNG/SVG)
 #   durtable     plot_shedding_duration_table.py  cases x durations, per variant, 2013-2014:
-#                                             shedding yes/no; + all 3 cables out with ENS,
-#                                             peak MW and hours with shedding
+#                                             electricity AND urban-central heat: grey/red
+#                                             peak MW, ENS, hours, event-mean price; + focus row
+#                                             (PNG and SVG, no titles)
 #   spread       plot_duration_spread.py      per variant, all weather years; + reference vs all 3 out
 #   comparison   plot_duration_comparison.py  2025 vs 2035 vs 2035 + V2G
+#   weathercompare plot_weather_comparison.py all networks: paired weather-year dots;
+#                                             linear duration plots: electricity/urban-central
+#                                             heat shedding (%), event-mean prices (EUR/MWh)
+#                                             isolation (fuelweathercompare: -100% fuels)
 #   boxes        plot_duration_boxes.py       2025, every case, duration and weather year; + reference vs all 3 out
 #   events       plot_shedding_events.py      2025, worst case only: all 3 cables out, 90 days
-#   compensation plot_compensation.py         2025, compensation + heat shift per year/duration
-#   spare        plot_spare_capacity.py       2025, all 3 cables out for 90 days, per year
+#   eventcapacity plot_shedding_event_capacity.py  minimum ideal firm MW to limit
+#                                             consecutive shedding, per weather year
+#   fueleventcapacity plot_shedding_event_capacity.py  same for fuel electricity and heat
+#   compensation plot_compensation.py         ALL variants, compensation + electricity
+#                                             shift (GWh) + heat shift per year/duration
+#   spare        plot_spare_capacity.py       ALL variants, all 3 cables out for 90 days, per year
 #   setter       plot_price_setter.py         2025, 30/90 days, per year: price-setter on DK2's
 #                                             AC and LV bus (8 cases); + no outage vs all 3 out
 #   profit       plot_generator_profit.py     2025, 30/90 days, per year: change in profit per
 #                                             MW per technology and case (heatmap)
+#   fuelprofit   plot_generator_profit.py    fuel campaign, 2025, reference weather,
+#                                             30/90 days: change in profit per MW
+#   fuelsetter   plot_price_setter.py        fuel campaign, 2025, reference weather,
+#                                             30/90 days: AC/LV price setters, all fuel cases;
+#                                             + whole-year baseline vs each 100% fuel cut
 #   sector       plot_sector_fuel_heatmap.py  fuel campaign, every variant, 2013-2014
+#   sectorcompare plot_sector_comparison.py  interconnector sector dots: 2025 vs both 2035,
+#                                             all cables out, 90 days, ALL weather years;
+#                                             + combined dots (network colour, weather shape)
+#   fuelsectorcompare plot_sector_comparison.py  same comparison for gas/oil/biomass -100%
 #   fueltable    plot_fuel_shedding_table.py  fuel campaign, fuel cases x durations, per
-#                                             variant and weather year: electricity and
-#                                             district heat shedding over the whole year
-#   fuelcomp     plot_fuel_compensation.py    fuel campaign, 2025, 90 days, per year: what
+#                                             variant/year: electricity + urban-central heat;
+#                                             grey/red peak, ENS, hours, event-mean price
+#                                             + cases x weather years for every duration
+#   fuelcomp     plot_fuel_compensation.py    fuel campaign, ALL variants, 90 days, per year: what
 #                                             covers the cut plants' lost electricity and
 #                                             district heat (9 fuel cases) + power_shift
 #                                             and heat_shift (GWh up/down per technology)
-#   fuelspare    plot_fuel_spare_capacity.py  fuel campaign, 2025, each fuel -100 % for 90
+#   fuelspare    plot_fuel_spare_capacity.py  fuel campaign, ALL variants, each fuel -100 % for 90
 #                                             days, per year: spare electricity and district
 #                                             heat capacity, same worst 14 days for all fuels
 #   fuelspread   plot_fuel_duration_spread.py fuel campaign, every variant: shedding spread
 #                                             over weather years and durations, electricity
 #                                             and district heat (9 fuel cases)
+#   fuelcomparison plot_fuel_duration_comparison.py all networks together, all weather
+#                                             years/durations; electricity + urban-central
+#                                             heat; all cases and 100% cuts; linear/symlog
 #   fuelboxes    plot_fuel_duration_boxes.py  fuel campaign, 2025: boxes of shedding in hours
 #                                             with shedding per fuel case, duration and year,
 #                                             electricity and district heat
@@ -59,14 +83,14 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(table durtable spread comparison boxes events compensation spare setter profit sector fueltable fuelcomp fuelspare fuelspread fuelboxes fuelevents dispatch)
+ALL_STEPS=(table durtable spread comparison weathercompare boxes events eventcapacity compensation spare setter profit fuelsetter fuelprofit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelcomparison fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
 
 dry_run=false
 steps=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry_run=true ;;
-    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -/{ /^set -/!p; }' "$0"; exit 0 ;;
     *) if [[ " ${ALL_STEPS[*]} " == *" $arg "* ]]; then steps+=("$arg");
        else echo "Unknown step: $arg (steps: ${ALL_STEPS[*]})" >&2; exit 2; fi ;;
   esac
@@ -97,20 +121,41 @@ for step in "${steps[@]}"; do
     durtable)     run durtable "$PY" scripts/plot_shedding_duration_table.py "${IC[@]}" ;;
     spread)       run spread "$PY" scripts/plot_duration_spread.py "${IC[@]}" ;;
     comparison)   run comparison "$PY" scripts/plot_duration_comparison.py "${IC[@]}" ;;
+    weathercompare) run weathercompare "$PY" scripts/plot_weather_comparison.py "${IC[@]}" ;;
+    fuelweathercompare) run fuelweathercompare "$PY" scripts/plot_weather_comparison.py "${FUEL[@]}" ;;
     boxes)        run boxes "$PY" scripts/plot_duration_boxes.py "${IC[@]}" ;;
     events)       run events "$PY" scripts/plot_shedding_events.py "${IC[@]}" ;;
-    compensation) run compensation "$PY" scripts/plot_compensation.py "${IC[@]}" ;;
-    spare)        run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" ;;
+    eventcapacity) run eventcapacity "$PY" scripts/plot_shedding_event_capacity.py "${IC[@]}" ;;
+    fueleventcapacity) run fueleventcapacity "$PY" scripts/plot_shedding_event_capacity.py "${FUEL[@]}" ;;
+    compensation)
+      for v in $variants; do
+        run compensation "$PY" scripts/plot_compensation.py "${IC[@]}" --variant "$v"
+      done ;;
+    spare)
+      for v in $variants; do
+        run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" --variant "$v"
+      done ;;
     setter)       run setter "$PY" scripts/plot_price_setter.py "${IC[@]}" ;;
     profit)       run profit "$PY" scripts/plot_generator_profit.py "${IC[@]}" ;;
+    fuelprofit)   run fuelprofit "$PY" scripts/plot_generator_profit.py "${FUEL[@]}" --variant 2025 --reference-year ;;
+    fuelsetter)   run fuelsetter "$PY" scripts/plot_price_setter.py "${FUEL[@]}" --variant 2025 --reference-year ;;
+    sectorcompare) run sectorcompare "$PY" scripts/plot_sector_comparison.py "${IC[@]}" --all-weather-years ;;
+    fuelsectorcompare) run fuelsectorcompare "$PY" scripts/plot_sector_comparison.py "${FUEL[@]}" --all-weather-years ;;
     sector)
       for v in $variants; do
         run sector "$PY" scripts/plot_sector_fuel_heatmap.py "${FUEL[@]}" --variant "$v" --year "$DISPATCH_YEAR"
       done ;;
     fueltable)    run fueltable "$PY" scripts/plot_fuel_shedding_table.py "${FUEL[@]}" ;;
-    fuelcomp)     run fuelcomp "$PY" scripts/plot_fuel_compensation.py "${FUEL[@]}" ;;
-    fuelspare)    run fuelspare "$PY" scripts/plot_fuel_spare_capacity.py "${FUEL[@]}" ;;
+    fuelcomp)
+      for v in $variants; do
+        run fuelcomp "$PY" scripts/plot_fuel_compensation.py "${FUEL[@]}" --variant "$v"
+      done ;;
+    fuelspare)
+      for v in $variants; do
+        run fuelspare "$PY" scripts/plot_fuel_spare_capacity.py "${FUEL[@]}" --variant "$v"
+      done ;;
     fuelspread)   run fuelspread "$PY" scripts/plot_fuel_duration_spread.py "${FUEL[@]}" ;;
+    fuelcomparison) run fuelcomparison "$PY" scripts/plot_fuel_duration_comparison.py "${FUEL[@]}" ;;
     fuelboxes)    run fuelboxes "$PY" scripts/plot_fuel_duration_boxes.py "${FUEL[@]}" ;;
     fuelevents)   run fuelevents "$PY" scripts/plot_fuel_shedding_events.py "${FUEL[@]}" ;;
     dispatch)

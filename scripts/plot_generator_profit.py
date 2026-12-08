@@ -6,6 +6,9 @@ Standalone (not part of the Snakemake workflow); run by scripts/run_duration_plo
 (step `profit`). Event dates come from the baseline analysis (event_windows.csv): one
 window per weather year and duration, shared by every case of that duration, so all cases
 are summed over the SAME event hours.
+Also supports fuel campaigns (runner step fuelprofit). --variant 2025 --reference-year
+selects 2025 and only the configured reference weather year, keeping the same profit
+calculation and scarcity-price replacement as for interconnector outages.
 
 Figures (variant plotting.generator_profit.variant, default disruption.default_variant):
 one heatmap per weather year and duration in plotting.generator_profit.duration_hours
@@ -48,6 +51,7 @@ Output: {output_root}/{campaign}/plots/generator_profit/
     generator_profit_<label>.csv     profit (EUR), capacity (MW), change per MW and in %,
                                      per technology, case, weather year and duration
 """
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -187,7 +191,7 @@ def economics(n, region, window, scarcity):
     return df, int(scarce.sum()), other_scarce
 
 
-def plot_heatmap(table, cases, labels, title, note):
+def plot_heatmap(table, cases, labels, title, note, baseline_label="no outage"):
     """table: rows = technologies; columns base_keur_per_mw, and per case delta / pct."""
     techs = [t for t in ROW_ORDER if t in table.index] + sorted(set(table.index) - set(ROW_ORDER))
     delta = pd.DataFrame({c: table[("delta", c)] for c in cases}).reindex(techs)
@@ -210,7 +214,7 @@ def plot_heatmap(table, cases, labels, title, note):
     for r, v in enumerate(base):
         ax0.text(0, r, "–" if not np.isfinite(v) else f"{v:,.1f}", ha="center", va="center",
                  fontsize=8.5, color="#3d3d3a")
-    ax0.set_xticks([0], ["no outage\n(k€/MW)"], fontsize=8.5)
+    ax0.set_xticks([0], [f"{baseline_label}\n(k€/MW)"], fontsize=8.5)
     ax0.set_yticks(range(len(techs)), techs, fontsize=9)
 
     im = ax.imshow(vals, cmap=CMAP, norm=norm, aspect="auto")
@@ -238,22 +242,26 @@ def plot_heatmap(table, cases, labels, title, note):
         a.grid(which="minor", color="#ffffff", lw=2)
         a.tick_params(which="minor", length=0)
     cb = fig.colorbar(im, ax=ax, shrink=0.8, pad=0.01, extend="both")
-    cb.set_label("change in profit vs no outage (k€ per MW)", fontsize=8.5)
+    cb.set_label(f"change in profit vs {baseline_label} (k€ per MW)", fontsize=8.5)
     cb.ax.tick_params(labelsize=8)
     fig.suptitle(title, fontsize=10)
     fig.text(0.01, -0.01, note, fontsize=7.5, color="#5c5c58", ha="left", va="top")
     return fig
 
 
-def main(*config_paths):
+def main(*config_paths, variant=None, reference_year=False):
     cfg = load_config(config_paths or CONFIGS)["disruption"]
     plotting = cfg.get("plotting", {})
     opts = plotting.get("generator_profit") or {}
     region, label = plotting.get("region", "DK0 0AC"), plotting.get("region_label", "DK2")
     labels = plotting.get("case_labels") or {}
-    variant = str(opts.get("variant") or cfg.get("default_variant", "2025"))
+    variant = str(variant or opts.get("variant") or cfg.get("default_variant", "2025"))
+    if reference_year:
+        year = cfg["default_weather_year"]
+        cfg = {**cfg, "weather_years": {year: cfg["weather_years"][year]}}
     durations = [int(h) for h in (opts.get("duration_hours") or DEFAULT_HOURS)]
     min_base = float(opts.get("min_base_keur_per_mw", DEFAULT_MIN_BASE))
+    baseline_label = "no fuel cut" if cfg["campaign"] == "fuel" else "no outage"
     fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "generator_profit"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
@@ -321,13 +329,13 @@ def main(*config_paths):
                 "1.1 × the most expensive plant in the model) are priced at the cost of the "
                 "most expensive DK2 plant running"
                 + (f" — hours replaced: {replaced}." if replaced else " (none here).")
-                + f"\n% = change relative to the no-outage profit, shown where that is "
+                + f"\n% = change relative to the {baseline_label} profit, shown where that is "
                 f"≥ {min_base:g} k€/MW.")
-        title = (f"Change in short-run profit of {label}'s technologies vs no outage – "
+        title = (f"Change in short-run profit of {label}'s technologies vs {baseline_label} – "
                  f"{cell['variant']}, weather {cell['year']}: {duration_label(cell['hours'])} "
                  f"event {cell['start']:%d %b %H:%M} – {cell['end']:%d %b %H:%M} "
                  "(model calendar)")
-        fig = plot_heatmap(table, cases, labels, title, note)
+        fig = plot_heatmap(table, cases, labels, title, note, baseline_label)
         png = fig_dir / (f"generator_profit_{label}_{cell['variant']}_{cell['year']}_"
                          f"{cell['hours']}h.png")
         fig.savefig(png, dpi=200, bbox_inches="tight")
@@ -341,4 +349,9 @@ def main(*config_paths):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("configs", nargs="*")
+    parser.add_argument("--variant")
+    parser.add_argument("--reference-year", action="store_true", help="Only the configured reference weather year")
+    args = parser.parse_args()
+    main(*args.configs, variant=args.variant, reference_year=args.reference_year)

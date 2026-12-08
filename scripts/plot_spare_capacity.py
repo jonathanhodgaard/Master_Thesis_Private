@@ -2,7 +2,7 @@
 """Spare electricity capacity in DK2: how close is each hour to load shedding?
 
 Standalone (not part of the Snakemake workflow). The worst case only: network variant
-disruption.default_variant (2025), all three interconnectors out for 3 months
+disruption.default_variant (2025), or --variant, all three interconnectors out for 3 months
 (plotting.spare_capacity.case / .duration_hours, default se_de_dk1 / 2160 h), every
 weather year. One figure per weather year (electricity only, MW of electricity that
 could be added in DK2):
@@ -11,6 +11,7 @@ could be added in DK2):
            load shedding (without shedding: the 14 days with the least firm local spare
            capacity in the event)
 The hourly CSV covers the same 14 days.
+The runner's spare step calls this script for every configured network variant.
 
 Stacked areas, bottom up:
   local plants   capacity x availability - production, electricity output
@@ -41,6 +42,7 @@ Output: {output_root}/interconnector/plots/spare_capacity/
     spare_capacity_<label>_<variant>_<case>_<weather_year>_zoom.png and _hourly.csv
 """
 import re
+import argparse
 import sys
 from pathlib import Path
 
@@ -239,7 +241,7 @@ def plot_zoom(spare, lv, shed, colors, offset, window, note="hourly"):
     return fig
 
 
-def main(*config_paths):
+def main(*config_paths, variant=None):
     cfg = load_config(config_paths or CONFIGS)["disruption"]
     if cfg["campaign"] != "interconnector":
         raise ValueError("Load config.interconnector_disruption.yaml after the common config.")
@@ -247,7 +249,9 @@ def main(*config_paths):
     region, label = opts.get("region", "DK0 0AC"), opts.get("region_label", "DK2")
     sc = opts.get("spare_capacity") or {}
     case, hours = sc.get("case", DEFAULT_CASE), int(sc.get("duration_hours", DEFAULT_HOURS))
-    variant = str(cfg["default_variant"])
+    variant = str(variant or cfg["default_variant"])
+    if variant not in map(str, cfg["variants"]):
+        raise ValueError(f"Unknown variant: {variant}")
     d = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "spare_capacity"
     d.mkdir(parents=True, exist_ok=True)
     for cell in event_cells(cfg):
@@ -281,4 +285,8 @@ def main(*config_paths):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("configs", nargs="*")
+    parser.add_argument("--variant", help="Network variant (otherwise disruption.default_variant)")
+    args = parser.parse_args()
+    main(*args.configs, variant=args.variant)

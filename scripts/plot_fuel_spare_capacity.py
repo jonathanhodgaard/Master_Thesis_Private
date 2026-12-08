@@ -3,13 +3,14 @@
 shedding, for electricity and for district heating?
 
 The fuel-campaign version of plot_spare_capacity.py. Standalone (not part of the
-Snakemake workflow). Network variant disruption.default_variant (2025), each fuel cut by
+Snakemake workflow). Network variant disruption.default_variant (2025), or --variant, each fuel cut by
 100 % for 90 days (plotting.fuel_spare_capacity.reduction_pct / .duration_hours, default
 100 / 2160), every weather year. Two figures per weather year, three panels each (oil,
 gas, biomass), shared y-axis, all three on the SAME 14 days: the 14 days inside the event
 with the most shedding of that kind summed over the three fuel cases (without shedding:
 the least firm spare capacity summed over them). Electricity and district heat pick their
 windows separately.
+The runner's fuelspare step calls this script for every configured network variant.
 
   electricity     as plot_spare_capacity.py: spare output of local plants, storage
                   (V2G/battery, limited by the energy stored), curtailed wind/solar
@@ -35,6 +36,7 @@ Output: {output_root}/fuel/plots/spare_capacity/
     fuel_spare_capacity_<label>_<kind>_<variant>_<case>_<hours>h_<weather_year>_hourly.csv
 """
 import re
+import argparse
 import sys
 from pathlib import Path
 
@@ -185,7 +187,7 @@ def shifted(obj, offset):
     return out
 
 
-def main(*config_paths):
+def main(*config_paths, variant=None):
     cfg = load_config(config_paths or CONFIGS)["disruption"]
     if cfg["campaign"] != "fuel":
         raise ValueError("Load config.fuel_disruption.yaml after the common config.")
@@ -197,7 +199,9 @@ def main(*config_paths):
     pct = int(sc.get("reduction_pct", DEFAULT_PCT))
     hours = int(sc.get("duration_hours", DEFAULT_HOURS))
     cases = [f"{fuel}_{pct}pct" for fuel in cfg["fuels"]]
-    variant = str(cfg["default_variant"])
+    variant = str(variant or cfg["default_variant"])
+    if variant not in map(str, cfg["variants"]):
+        raise ValueError(f"Unknown variant: {variant}")
     d = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "spare_capacity"
     d.mkdir(parents=True, exist_ok=True)
 
@@ -277,4 +281,8 @@ def main(*config_paths):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("configs", nargs="*")
+    parser.add_argument("--variant", help="Network variant (otherwise disruption.default_variant)")
+    args = parser.parse_args()
+    main(*args.configs, variant=args.variant)

@@ -1,175 +1,137 @@
 # SPDX-License-Identifier: MIT
-"""When does DK2 shed in the fuel campaign? A fuel-case x duration table, green = no
-shedding, red = shedding; one table for electricity, one for district heating.
+"""Fuel case x duration consequences: electricity and urban-central district heat.
 
-The fuel-campaign version of plot_shedding_table.py. Standalone (not part of the
-Snakemake workflow). One pair of figures per network variant and weather year:
-  rows    = no-disruption baseline (reference) + the fuel cases (oil/gas/biomass x
-            capacity cut, in config order)
-  columns = event durations (1 h, 1 d, 1 w, 30 d, 90 d); the header shows each
-            duration's event window
-  cell    = red if DK2's shedding exceeds plotting.shed_noise_mw (default 0.1 MW) in ANY
-            hour of the whole simulated year, also outside the event; green otherwise;
-            grey = not solved. Text: energy not served (MWh) and peak (MW) over the year.
-  figures = electricity: the low-voltage load-shedding generator (all electricity uses)
-            district heating: the load-shedding generator on the urban central heat bus
-Rural and urban decentral heat are left out: by construction of the household heat
-model they shed anyway. As the whole year is counted, the reference row is the same in
-every column; if it is red, shedding in that table is not (only) caused by the fuel cut.
-Figures of a variant/weather year without any solved fuel case are skipped.
+Case-by-duration tables per configured network variant and weather year, plus
+case-by-weather-year tables per variant and duration. Rows are the
+no-disruption baseline plus oil/gas/biomass at 33/66/100% restrictions; columns are
+configured event durations. Light grey = zero shedding; soft red = shedding;
+hatched = not solved. All solved cells show four regular-weight lines:
+peak MW, unserved MWh, shedding hours and mean event price (EUR/MWh).
 
-Reads {output_root}/base_cases/{variant}/{weather_year}/event_windows.csv and the
-network_solved.nc files that exist. Run from the repository root, config files merged
-in order (common file first)::
+Shedding metrics cover the WHOLE simulated year, including outside-event effects.
+Prices cover [event_start, event_end), including scarcity and negative prices.
+Electricity: duration-weighted mean at plotting.region (AC by default), or
+plotting.fuel_shedding_table.price_bus. Heat: urban-central buses ONLY, demand-weighted
+across buses each hour, then duration-weighted over event hours with heat demand.
+Rural and urban-decentral heat are excluded. Baseline prices use each duration's
+window; whole-year baseline shedding is repeated across columns.
 
-    python scripts/plot_fuel_shedding_table.py config/config.disruption_common.yaml config/config.fuel_disruption.yaml
+No title, event-date header or explanatory footer. Durations, case labels and a
+short colour legend remain. All variants/weather years are included by default;
+plotting.fuel_shedding_table.weather_years may select specific weather years.
+Figures without any solved fuel case are skipped.
+
+  python scripts/plot_fuel_shedding_table.py config/config.disruption_common.yaml config/config.fuel_disruption.yaml
 
 Output: {output_root}/fuel/plots/shedding_table/
-    fuel_shedding_table_<label>_<kind>_<variant>_<year>.png   kind = electricity, district_heat
-    fuel_shedding_table_<label>.csv     one row per variant, weather year, duration and case
+  fuel_shedding_table_<label>_<kind>_<variant>_<year>.png / .svg
+  fuel_shedding_weather_table_<label>_<kind>_<variant>_<hours>h.png / .svg
+  fuel_shedding_table_<label>.csv (both kinds, four metrics and event dates)
 """
 import sys
 from pathlib import Path
 
 import matplotlib
-
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import pandas as pd
 import pypsa
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.disruption_plot_helpers import (  # noqa: E402
-    BASE, case_label, duration_label, event_cells, load_config,
+from scripts.disruption_plot_helpers import BASE, event_cells, load_config, ordered_years  # noqa: E402
+from scripts.plot_shedding_duration_table import (  # noqa: E402
+    event_mean_price, network_results, save, table_plot as duration_table,
 )
-from scripts.plot_shedding_table import GREEN, GREY, RED  # noqa: E402
+from scripts.plot_fuel_duration_spread import KINDS, shedding as sector_shedding  # noqa: E402
 
 CONFIGS = ["config/config.disruption_common.yaml", "config/config.fuel_disruption.yaml"]
-# kind -> (shedding generator carrier, bus carrier or None = any, title, legend noun)
-KINDS = {
-    "electricity": ("load-shedding-electricity", None, "Electricity load shedding",
-                    "electricity load shedding"),
-    "district_heat": ("load-shedding-heat", "urban central heat",
-                      "District heating (urban central heat) shedding", "district heat shedding"),
-}
 
 
 def shedding(n, region, noise):
-    """-> {kind: (energy not served MWh, peak MW)} of the region over every snapshot of
-    the network (the whole simulated year). Hours at or below `noise` count as 0."""
-    gens = n.generators
-    bus_carrier = gens.bus.map(n.buses.carrier)
-    in_region = gens.bus.map(n.buses.location).eq(region) | gens.bus.eq(region)
-    weights = n.snapshot_weightings.generators
-    out = {}
-    for kind, (carrier, on_bus, _, _) in KINDS.items():
-        mask = in_region & gens.carrier.eq(carrier)
-        if on_bus is not None:
-            mask &= bus_carrier.eq(on_bus)
-        shed = (n.generators_t.p.reindex(columns=gens.index[mask], fill_value=0.0)
-                .fillna(0.0).clip(lower=0).sum(axis=1))
-        shed = shed.where(shed > noise, 0.0)
-        out[kind] = (float((shed * weights.reindex(shed.index).fillna(1.0)).sum()),
-                     float(shed.max()) if len(shed) else 0.0)
-    return out
+    """Legacy two-metric API; the table uses network_results for all four metrics."""
+    return {kind: values[:2] for kind, values in sector_shedding(n, region, noise).items()}
 
 
-def table_plot(t, cases, durations, windows, labels, title, noun):
-    """t: DataFrame indexed by (case, duration_hours) with ens_MWh, peak_MW, shed
-    (NaN = not solved). windows: {hours: (start, end)} of the event."""
-    fig, ax = plt.subplots(figsize=(2.0 * len(durations) + 2.4, 0.55 * len(cases) + 1.7),
-                           constrained_layout=True)
-    for i, case in enumerate(cases):
-        y = len(cases) - 1 - i
-        for j, hours in enumerate(durations):
-            row = t.loc[(case, hours)] if (case, hours) in t.index else None
-            if row is None or pd.isna(row.ens_MWh):
-                color, text = GREY, "not solved"
-            elif row.shed:
-                color, text = RED, f"{row.ens_MWh:,.0f} MWh\npeak {row.peak_MW:,.0f} MW"
-            else:
-                color, text = GREEN, "no shedding"
-            ax.add_patch(plt.Rectangle((j, y), 1, 1, facecolor=color, edgecolor="white", lw=2))
-            ax.text(j + 0.5, y + 0.5, text, ha="center", va="center", fontsize=7.5,
-                    color="#1a1a1a" if color != GREY else "#6e6e6e")
-    # lines below the reference row and between fuels
-    fuel_of = [c.split("_")[0] for c in cases]
+def table_plot(t, cases, durations, labels):
+    """Same layout as interconnector tables, with separators between fuel groups."""
+    fig = duration_table(t, cases, durations, labels)
+    ax = fig.axes[0]
     for i in range(1, len(cases)):
-        if cases[i - 1] == BASE or fuel_of[i] != fuel_of[i - 1]:
-            ax.axhline(len(cases) - i, color="#1a1a1a", lw=1.2 if cases[i - 1] == BASE else 0.8)
-    ax.set_xlim(0, len(durations))
-    ax.set_ylim(0, len(cases))
-    heads = []
-    for hours in durations:
-        head = duration_label(hours)
-        if hours in windows:
-            start, end = windows[hours]
-            last = end - pd.Timedelta(hours=1)
-            head += (f"\nevent {start:%d %b %H:%M}" if hours < 24
-                     else f"\nevent {start:%d %b} – {last:%d %b}")
-        heads.append(head)
-    ax.set_xticks([j + 0.5 for j in range(len(durations))], heads, fontsize=8.5)
-    ax.set_yticks([len(cases) - 0.5 - i for i in range(len(cases))],
-                  [case_label(c, labels) + (" (reference)" if c == BASE else "") for c in cases],
-                  fontsize=9)
-    ax.xaxis.tick_top()
-    ax.tick_params(length=0)
-    for sp in ax.spines.values():
-        sp.set_visible(False)
-    ax.set_title(title, fontsize=10)
-    handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in (GREEN, RED, GREY)]
-    fig.legend(handles, [f"no {noun} all year", f"{noun} (MWh not served, peak), whole year",
-                         "not solved"],
-               loc="outside lower center", ncol=3, frameon=False, fontsize=8)
+        if cases[i - 1] != BASE and cases[i].split("_")[0] != cases[i - 1].split("_")[0]:
+            ax.axhline(len(cases) - i, color="#8d979f", lw=.8)
     return fig
 
 
 def main(*config_paths):
+    from scripts.plot_shedding_table import table_plot as weather_table
+
     cfg = load_config(config_paths or CONFIGS)["disruption"]
     if cfg["campaign"] != "fuel":
         raise ValueError("Load config.fuel_disruption.yaml after the common config.")
     opts = cfg.get("plotting", {})
+    table_opts = opts.get("fuel_shedding_table") or {}
     region, label = opts.get("region", "DK0 0AC"), opts.get("region_label", "DK2")
-    noise = float(opts.get("shed_noise_mw", 0.1))
+    price_bus = table_opts.get("price_bus", region)
+    noise = float(opts.get("shed_noise_mw", .1))
     labels = {BASE: "no fuel cut", **(opts.get("case_labels") or {})}
-    fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "shedding_table"
-    fig_dir.mkdir(parents=True, exist_ok=True)
-
-    rows, windows, cache = [], {}, {}
+    if table_opts.get("weather_years"):
+        cfg = {**cfg, "weather_years": {y: cfg["weather_years"][y] for y in table_opts["weather_years"]}}
+    directory = Path(cfg["output_root"]) / "fuel" / "plots" / "shedding_table"
+    directory.mkdir(parents=True, exist_ok=True)
+    rows, base_cache = [], {}
     for cell in event_cells(cfg):
-        windows[(cell["variant"], cell["year"], cell["hours"])] = (cell["start"], cell["end"])
         for case, path in cell["paths"].items():
-            if path.exists() and path not in cache:   # the baseline serves every duration
+            profiles, weights = {}, None
+            if case == BASE and path in base_cache:
+                profiles, weights = base_cache[path]
+            elif path.exists():
                 print(f"loading {path}")
-                cache[path] = shedding(pypsa.Network(path), region, noise)
+                n = pypsa.Network(path)
+                profiles = network_results(n, region, noise, price_bus)
+                weights = n.snapshot_weightings.generators.copy()
+                if case == BASE:
+                    base_cache[path] = (profiles, weights)
+                del n
             for kind in KINDS:
-                ens, peak = cache[path][kind] if path in cache else (float("nan"),) * 2
-                rows.append({"variant": cell["variant"], "weather_year": cell["year"],
-                             "kind": kind, "case": case, "duration_hours": cell["hours"],
-                             "event_start": cell["start"], "event_end": cell["end"],
-                             "ens_MWh": ens, "peak_MW": peak})
+                result = dict(ens_MWh=float("nan"), peak_MW=float("nan"),
+                              shedding_hours=pd.NA, mean_price_EUR_per_MWh=float("nan"))
+                if kind in profiles:
+                    metrics, prices = profiles[kind]
+                    mean = event_mean_price(prices, weights, cell["start"], cell["end"])
+                    result = {**metrics, "mean_price_EUR_per_MWh": mean}
+                    if pd.isna(mean):
+                        print(f"  event price unavailable for {kind}; displaying n/a")
+                rows.append(dict(variant=cell["variant"], weather_year=cell["year"],
+                                 kind=kind, case=case, duration_hours=cell["hours"],
+                                 event_start=cell["start"], event_end=cell["end"],
+                                 price_bus=price_bus if kind == "electricity" else "urban central heat (demand-weighted)",
+                                 **result))
     if not rows:
         print("nothing to plot: no event windows yet")
         return
-    t = pd.DataFrame(rows)
-    t["shed"] = t.peak_MW > noise
-    t.to_csv(fig_dir / f"fuel_shedding_table_{label}.csv", index=False, float_format="%.1f")
-    for (variant, year), g in t.groupby(["variant", "weather_year"], sort=False):
-        if not g[g.case != BASE].ens_MWh.notna().any():
+    table = pd.DataFrame(rows)
+    table["shed"] = table.peak_MW > noise
+    table.to_csv(directory / f"fuel_shedding_table_{label}.csv", index=False, float_format="%.1f")
+    for (variant, year), group in table.groupby(["variant", "weather_year"], sort=False):
+        if not group[group.case.ne(BASE)].ens_MWh.notna().any():
             print(f"skipping {variant} {year}: no fuel case solved")
             continue
-        cases = list(dict.fromkeys(g.case))
-        durations = sorted(g.duration_hours.unique())
-        win = {h: w for (v, y, h), w in windows.items() if (v, y) == (variant, year)}
-        for kind, (_, _, title, noun) in KINDS.items():
-            k = g[g.kind == kind].drop_duplicates(["case", "duration_hours"])
-            fig = table_plot(k.set_index(["case", "duration_hours"]), cases, durations, win,
-                             labels, f"{title} in {label} over the whole year, "
-                                     f"fuel cuts: {variant}, weather {year}", noun)
-            png = fig_dir / f"fuel_shedding_table_{label}_{kind}_{variant}_{year}.png"
-            fig.savefig(png, dpi=200, bbox_inches="tight")
-            plt.close(fig)
-            print(f"wrote {png}")
+        cases = list(dict.fromkeys(group.case))
+        durations = sorted(group.duration_hours.unique())
+        for kind in KINDS:
+            data = group[group.kind.eq(kind)].set_index(["case", "duration_hours"])
+            fig = table_plot(data, cases, durations, labels)
+            save(fig, directory / f"fuel_shedding_table_{label}_{kind}_{variant}_{year}.png")
+
+    years = ordered_years(cfg)
+    for (variant, kind, hours), group in table.groupby(["variant", "kind", "duration_hours"], sort=False):
+        if not group[group.case.ne(BASE)].ens_MWh.notna().any():
+            continue
+        cases = list(dict.fromkeys(group.case))
+        fig = weather_table(group.set_index(["case", "weather_year"]), cases, years, labels=labels)
+        for i in range(1, len(cases)):
+            if cases[i - 1] != BASE and cases[i].split("_")[0] != cases[i - 1].split("_")[0]:
+                fig.axes[0].axhline(len(cases) - i, color="#8d979f", lw=.8)
+        save(fig, directory / f"fuel_shedding_weather_table_{label}_{kind}_{variant}_{hours}h.png")
 
 
 if __name__ == "__main__":
