@@ -376,7 +376,9 @@ def shift_order(names):
 
 
 def shift_plot(results, cases, labels, solved, span, what, min_frac=0.01, min_inside=0.05,
-               positions=None):
+               positions=None, legend_title="each technology in its own direction\n"
+                                            "cross-hatched = DK2's own use\n"
+                                            "(a use above 0 = more demand)"):
     """One column per case: change per technology (GWh, case minus same-year
     no-disruption run over the event window `span`), above 0 turned up, below 0 turned
     down. Cross-hatched = own use (a use turned up is MORE demand). Changes below
@@ -458,10 +460,7 @@ def shift_plot(results, cases, labels, solved, span, what, min_frac=0.01, min_in
     handles = {lab: h for h, lab in zip(*ax.get_legend_handles_labels())}
     shown = [g for g in reversed(order) if g in handles]
     ax.legend([handles[g] for g in shown], shown, loc="upper left", bbox_to_anchor=(1.01, 1.0),
-              frameon=False, fontsize=8.5, title_fontsize=8,
-              title="each technology in its own direction\n"
-                    "cross-hatched = DK2's own use\n"
-                    "(a use above 0 = more demand)")
+              frameon=False, fontsize=8.5, title_fontsize=8, title=legend_title)
     return fig
 
 

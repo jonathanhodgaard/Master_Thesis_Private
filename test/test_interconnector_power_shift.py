@@ -1,4 +1,5 @@
-"""Electricity shifts include cut cables and natural demand signs, without a % filter."""
+"""Electricity shifts include cut cables (as gross import/export) and natural demand
+signs, without a % filter."""
 import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
@@ -17,6 +18,10 @@ def energy_table():
         for (kind, group, color), value in zip(groups, values):
             rows.append(dict(weather_year="2013-2014", duration_hours=2160, case=case,
                              kind=kind, group=group, GWh=value, color=color))
+            if kind == "link":   # gross flows of a one-directional cable
+                for gross, v in (("import", max(value, 0)), ("export", max(-value, 0))):
+                    rows.append(dict(weather_year="2013-2014", duration_hours=2160, case=case,
+                                     kind=gross, group=group, GWh=v, color=color))
         for group, value in [("Heat demand", -100), ("Biomass CHP", 100)]:
             rows.append(dict(weather_year="2013-2014", duration_hours=2160, case=case,
                              kind="heat", group=group, GWh=value, color="#999944"))
@@ -43,11 +48,39 @@ def test_shift_signs_cut_cables_and_balance():
     assert plot.power_shift(table, "2013-2014", "missing", plot.BASE) is None
 
 
-def test_small_or_lost_export_cases_are_still_shown():
+def lost_export_table(gwh):
+    """No-outage run exports `gwh` on the cable the case cuts."""
     table = energy_table()
-    table.loc[table.kind.eq("link") & table.case.eq(plot.BASE), "GWh"] = -1
-    shift = plot.power_shift(table, "2013-2014", "se", plot.BASE)
-    assert shift[0]["Import: Øresund (SE)"] == 1
+    base = table.case.eq(plot.BASE)
+    table.loc[base & table.kind.eq("link"), "GWh"] = -gwh
+    table.loc[base & table.kind.eq("import"), "GWh"] = 0
+    table.loc[base & table.kind.eq("export"), "GWh"] = gwh
+    return table
+
+
+def test_cut_cable_export_shows_as_export_turned_down_not_more_import():
+    shift, style = plot.power_shift(lost_export_table(986), "2013-2014", "se", plot.BASE)
+    assert shift["Export: Øresund (SE)"] == -986
+    assert "Import: Øresund (SE)" not in shift   # no gross import in either run
+    assert style["Export: Øresund (SE)"][1]       # hatched: flow out of DK2
+    assert shift.attrs["net"]["Øresund (SE)"] == (-986, 0)
+    assert shift.attrs["cut"] == ["Øresund (SE)"]
+    fig = plot.power_plot({"se": (shift, style)}, ["se"], {}, {"se"}, "90 days")
+    assert any("net -986 → +0" in t.get_text() for t in fig.axes[0].texts)
+    plt.close(fig)
+
+
+def test_tables_without_gross_flows_fall_back_to_net_import():
+    table = energy_table()
+    table = table[~table.kind.isin(["import", "export"])]
+    shift, _ = plot.power_shift(table, "2013-2014", "se", plot.BASE)
+    assert shift["Net import: Øresund (SE)"] == -100
+    assert not any(g.startswith(("Import: ", "Export: ")) for g in shift.index)
+
+
+def test_small_or_lost_export_cases_are_still_shown():
+    shift = plot.power_shift(lost_export_table(1), "2013-2014", "se", plot.BASE)
+    assert shift[0]["Export: Øresund (SE)"] == -1
     fig = plot.power_plot({"se": shift}, ["se", "de"], {}, {"se"}, "90 days")
     assert len(fig.axes[0].patches) > 0  # no lost-import minimum filters the shift column
     assert any(text.get_text() == "not solved" for text in fig.axes[0].texts)
@@ -75,4 +108,8 @@ def test_compensation_keeps_old_figures_and_adds_power_outputs(tmp_path, monkeyp
     assert values.at["Import: Øresund (SE)", "GWh"] == -100
     assert values.at["Power-to-heat", "GWh"] == -20
     assert values.at["Power-to-heat", "is_use"]
+    assert values.at["Import: Øresund (SE)", "cut"]
+    net = values.loc["Net import: Øresund (SE)"]
+    assert net.GWh == -100 and not net.in_figure
+    assert (net.net_import_no_outage_GWh, net.net_import_case_GWh) == (100, 0)
     assert set(values.variant.astype(str)) == {variant}

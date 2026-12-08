@@ -18,10 +18,14 @@ no-outage run over the SAME event hours:
   heat_shift    change in heat production per source in DK2 (GWh, case minus no-outage
                 run, over the event window): which heat sources replace the electric
                 heating that is turned down. Heat demand is fixed, so up = down.
-  power_shift   electricity output, net imports, net storage discharge and own-use
-                changes in GWh. Positive = increased flow/use; negative = decreased.
-                Own use is hatched: a negative power-to-heat change frees electricity.
-                Includes the cut cables and cases with no lost import; no % threshold.
+  power_shift   electricity output, GROSS imports and exports per cable, net storage
+                discharge and own-use changes in GWh. Positive = increased flow/use;
+                negative = decreased. Own use and exports are hatched: a negative
+                power-to-heat change frees electricity, a negative export keeps it in DK2.
+                A cut cable DK2 exported on shows as "Export: <cable>" turned down (net
+                flows would show it as more import). Each column notes the net import of
+                its cut cables, no outage -> case. Includes the cut cables and cases with
+                no lost import; no % threshold.
 
 DK2 = plotting.region (default DK0 0AC). Window energies are cached in the CSV below; a
 network is only reloaded when it is new or its file changed. Run from the repository root,
@@ -35,7 +39,9 @@ Output: {output_root}/interconnector/plots/compensation/
     power_shift_<label>_<variant>_<year>_<hours>h.png / .svg
     compensation_<label>_<variant>.csv, heat_shift_<label>_<variant>.csv   plotted values
     window_energy_<label>_<variant>.csv                                     cache
-    power_shift_<label>_<variant>.csv      exact electricity changes, including small ones
+    power_shift_<label>_<variant>.csv      exact electricity changes, including small ones;
+                                           also "Net import: <cable>" rows (in_figure False)
+                                           and a cut flag per row
 """
 import argparse
 import sys
@@ -118,13 +124,16 @@ def window_energy(bal, window, colors):
     """Energy (GWh) over the window, long DataFrame (kind, group, GWh, color):
     supply = positive hours of each local group (incl. load shedding), use = negative hours
     of each local group (as a positive number), link = net flow per interconnector
-    (+ = into the region), storage = net discharge of storage and V2G together."""
+    (+ = into the region), import / export = gross flow per interconnector in / out of
+    the region (hours flowing in, hours flowing out, both positive numbers),
+    storage = net discharge of storage and V2G together."""
     bal = bal.loc[window[0]:window[1]]
     bal = bal[bal.index < pd.Timestamp(window[1])]  # end is exclusive
     ics = interconnector_groups(bal)
     local = bal.drop(columns=ics + NON_SOURCE_GROUPS, errors="ignore")
     parts = [("supply", local.clip(lower=0).sum()), ("use", -local.clip(upper=0).sum()),
              ("link", bal[ics].sum()),
+             ("import", bal[ics].clip(lower=0).sum()), ("export", -bal[ics].clip(upper=0).sum()),
              ("storage", pd.Series({"Storage": bal.reindex(columns=NON_SOURCE_GROUPS)
                                     .fillna(0.0).sum(axis=1).sum()}))]
     rows = [(kind, g, v / 1e3, colors.get(g, "")) for kind, s in parts for g, v in s.items()]
@@ -334,8 +343,16 @@ def power_shift(energy, year, case, base_case):
     use for bidirectional technology groups; own-use groups show use minus supply.
     Storage includes V2G, consistent with the compensation cache. No import-loss
     normalisation, capacity threshold or synthetic balance-residual component.
+
+    Cables are split into GROSS flows: "Import: <cable>" (+ = more flowing into DK2) and
+    "Export: <cable>" (+ = more flowing out; hatched like own use, as it takes electricity
+    out of DK2). A cut cable DK2 exported on thus shows as export turned down, not as a
+    rise in net import. Without gross rows (older energy tables) the net flow is shown
+    as "Net import: <cable>". series.attrs["net"] = {cable: (no-outage, case) net import
+    GWh} and series.attrs["cut"] = cables the case cuts, for the notes and the CSV.
     """
-    data = energy[energy.weather_year.eq(year) & energy.kind.isin(["supply", "use", "link", "storage"])]
+    data = energy[energy.weather_year.eq(year) & energy.kind.isin(
+        ["supply", "use", "link", "import", "export", "storage"])]
     c, b = data[data.case.eq(case)], data[data.case.eq(base_case)]
     if c.empty or b.empty:
         return None
@@ -358,12 +375,31 @@ def power_shift(energy, year, case, base_case):
         change = float(supply.get(group, 0) - use.get(group, 0))
         out[group] = -change if own_use else change
         style[group] = ("#dd2e23", False) if group == SHED else (color(group), own_use)
-    for group, value in part("link").items():
-        name = f"Import: {group}"
-        out[name], style[name] = float(value), (color(group), False)
+    gross_in, gross_out = part("import"), part("export")
+    if len(gross_in) or len(gross_out):
+        for group in gross_in.index.union(gross_out.index):
+            out[f"Import: {group}"] = float(gross_in.get(group, 0.0))
+            style[f"Import: {group}"] = (color(group), False)
+            out[f"Export: {group}"] = float(gross_out.get(group, 0.0))
+            style[f"Export: {group}"] = (color(group), True)   # leaves DK2, like own use
+    else:
+        for group, value in part("link").items():
+            out[f"Net import: {group}"] = float(value)
+            style[f"Net import: {group}"] = (color(group), False)
     for group, value in part("storage").items():
         out[group], style[group] = float(value), (color(group, "#7f7f7f"), False)
-    return pd.Series(out, dtype=float), style
+    series = pd.Series(out, dtype=float)
+    series = series[(series != 0) | ~series.index.str.startswith(("Import: ", "Export: "))]
+
+    def net(frame):
+        rows = frame[frame.kind.eq("link")]
+        return rows.groupby("group").GWh.sum() if len(rows) else pd.Series(dtype=float)
+    before, after = net(b), net(c)
+    series.attrs["net"] = {g: (float(before.get(g, 0.0)), float(after.get(g, 0.0)))
+                           for g in before.index.union(after.index)}
+    cut = energy[energy.weather_year.eq(year) & energy.case.eq(case) & energy.kind.eq("cut")]
+    series.attrs["cut"] = sorted(cut.group.unique())
+    return series, style
 
 
 def power_plot(results, cases, labels, solved, span):
@@ -372,8 +408,29 @@ def power_plot(results, cases, labels, solved, span):
 
     positions = x_positions(cases)
     fig = shift_plot(results, cases, labels, solved, span, "electricity output and use",
-                     positions=positions)
-    fig.axes[0].set_xticks([positions[c] for c in cases], case_ticks(cases, labels), fontsize=8.5)
+                     positions=positions,
+                     legend_title="each technology in its own direction\n"
+                                  "cross-hatched = DK2's own use or export\n"
+                                  "(above 0 = more demand / more export)\n"
+                                  "Import / Export = gross cable flows")
+    ax = fig.axes[0]
+    ax.set_xticks([positions[c] for c in cases], case_ticks(cases, labels), fontsize=8.5)
+    # each cut cable: its net import before and after, so a stopped export is explicit
+    notes = {c: "\n".join(f"{g.split(' (')[0]} cut:\nnet {b:+,.0f} → {a:+,.0f}"
+                          for g, (b, a) in r[0].attrs.get("net", {}).items()
+                          if g in r[0].attrs.get("cut", []))
+             for c, r in results.items() if r}
+    if any(notes.values()):
+        lo, hi = ax.get_ylim()
+        ax.set_ylim(lo, hi + 0.18 * (hi - lo))
+        for c, text in notes.items():
+            if text:
+                ax.text(positions[c], 0.995, text, transform=ax.get_xaxis_transform(),
+                        ha="center", va="top", fontsize=6.5, color="#4d4d4d")
+        ax.text(1.01, 0.0, "cut: net import of the cut cable (GWh)\n"
+                           "no outage → case; − = DK2 exported",
+                transform=ax.transAxes, ha="left", va="bottom", fontsize=7.5,
+                color="#4d4d4d")
     return fig
 
 
@@ -531,6 +588,9 @@ def collect(cfg, variant, region, noise, cache_csv):
     cache = (pd.read_csv(cache_csv, dtype={"network_mtime": "int64", "color": str},
                          keep_default_na=False, na_values={"GWh": [""]})
              if cache_csv.exists() else pd.DataFrame(columns=ENERGY_COLS))
+    if not cache.empty and not cache.kind.isin(["import", "export"]).any():
+        print(f"{cache_csv.name} has no gross cable flows (older cache): rebuilding it")
+        cache = pd.DataFrame(columns=ENERGY_COLS)
     requests = {}   # path -> {"key", "outages", "uses": [(year, hours, case, start, end)]}
     for cell in event_cells(cfg):
         if cell["variant"] != variant:
@@ -620,10 +680,22 @@ def main(*config_paths, variant=None):
             plt.close(fig)
 
             results = {c: power_shift(e, year, c, BASE) for c in cases if c in solved}
-            power_rows += [{"variant": variant, "weather_year": year, "duration_hours": hours,
-                            "event_start": start, "event_end": end, "case": c,
-                            "technology": group, "GWh": value, "is_use": r[1][group][1]}
-                           for c, r in results.items() if r for group, value in r[0].items()]
+            base_row = {"variant": variant, "weather_year": year, "duration_hours": hours,
+                        "event_start": start, "event_end": end}
+            for c, r in results.items():
+                if not r:
+                    continue
+                cut = r[0].attrs.get("cut", [])
+                power_rows += [{**base_row, "case": c, "technology": group, "GWh": value,
+                                "is_use": r[1][group][1], "in_figure": True,
+                                "cut": group.split(": ", 1)[-1] in cut}
+                               for group, value in r[0].items()]
+                # net import change per cable (not drawn: the figure shows gross flows)
+                power_rows += [{**base_row, "case": c, "technology": f"Net import: {g}",
+                                "GWh": a - b, "is_use": False, "in_figure": False,
+                                "cut": g in cut, "net_import_no_outage_GWh": b,
+                                "net_import_case_GWh": a}
+                               for g, (b, a) in r[0].attrs.get("net", {}).items()]
             fig = power_plot(results, cases, labels, solved, span)
             for suffix in ("png", "svg"):
                 fig.savefig(fig_dir / f"power_shift_{stem}.{suffix}", dpi=200, bbox_inches="tight")
