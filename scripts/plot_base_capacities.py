@@ -38,6 +38,8 @@ PANELS = {
 }
 VARIANT_LABELS = {"2025": "2025", "2035_wo_V2G": "2035 without V2G",
                   "2035_w_V2G": "2035 with V2G"}
+# Carrier names shown differently on the axis (CSV keeps the model names).
+CARRIER_LABELS = {"battery discharger": "Grid-scale battery"}
 EXCLUDE = re.compile(r"load.?shedding|\bload\b|heat vent|distribution grid|"
                      r"household heat delivery|^AC$|^DC$", re.I)
 STORAGE = re.compile(r"battery|water tanks|water pits|^H2$|H2 Store|hydrogen", re.I)
@@ -196,7 +198,7 @@ def draw_figure(table, unpaired, title, colors, limits, min_mw=.1):
                         xytext=(0, 4), textcoords="offset points", ha="center", va="bottom", fontsize=9)
         ax.set_title(panel, fontsize=13)
         ax.set_ylabel("Capacity [GW$_{el}$]" if panel == "Electricity" else "Capacity [GW$_{th}$]")
-        ax.set_xticks(range(len(data)), data.carrier, rotation=60, ha="right", fontsize=9)
+        ax.set_xticks(range(len(data)), data.carrier.replace(CARRIER_LABELS), rotation=60, ha="right", fontsize=9)
         ax.set_ylim(0, limits[panel])
         ax.grid(axis="y", alpha=.25)
         ax.set_axisbelow(True)
