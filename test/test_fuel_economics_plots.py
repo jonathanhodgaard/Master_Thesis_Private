@@ -83,3 +83,22 @@ def test_2025_reference_weather_all_fuel_cases(tmp_path, monkeypatch, module):
             assert rendered.count((module.BASE, focus)) == 2
         assert not list(directory.glob("*all_years*"))
         assert len(list(directory.glob("*.png"))) == 10
+
+
+def test_v2g_pays_for_the_electricity_it_sells_back(monkeypatch):
+    region, lv, ev = "DK0 0AC", "DK0 0AC low voltage", "DK0 0AC EV battery"
+    index = pd.date_range("2014-01-01", periods=2, freq="h")
+    n = profit.pypsa.Network(snapshots=index)
+    n.add("Bus", [region, lv, ev])
+    n.add("Link", "charger", bus0=lv, bus1=ev, carrier="BEV charger", p_nom=100, efficiency=0.9)
+    n.add("Link", "V2G", bus0=ev, bus1=lv, carrier="V2G", p_nom=100, efficiency=0.9)
+    n.links["p_nom_opt"] = 100.
+    n.links_t.p0 = pd.DataFrame({"charger": [100., 0.], "V2G": [0., 45.]}, index=index)
+    n.links_t.p1 = pd.DataFrame({"charger": [-90., 0.], "V2G": [0., -40.5]}, index=index)
+    prices = pd.DataFrame({region: [30., 100.], lv: [30., 100.], ev: [0., 0.]}, index=index)
+    none = pd.Series(False, index=index)
+    monkeypatch.setattr(profit, "normal_prices", lambda *a: (prices, none, pd.DataFrame(index=index), []))
+    monkeypatch.setattr(profit, "link_flows", lambda *a: {})
+    df, _, _ = profit.economics(n, region, (index[0], index[-1]), 300.)
+    # sells 40.5 MWh at 100; charging cost 3000 EUR for 90 MWh stored, half of it sold back
+    assert df.profit["EV discharging (V2G)"] == pytest.approx(4050 - 1500)
