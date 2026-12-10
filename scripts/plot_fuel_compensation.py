@@ -19,8 +19,8 @@ over the SAME event hours:
            burn the cut fuel (n.meta["fuel_link_disruptions"], e.g. gas CHPs and gas
            boilers for a gas cut), no-disruption run minus case, over the event window.
   above 0 covers it: imports per cable, other local plants turned up, own use turned down
-           (cross-hatched, e.g. power-to-heat), storage, load shedding (red, hatched)
-  below 0 makes it larger (e.g. more power-to-heat to replace lost district heat)
+           (cross-hatched, e.g. heat pumps), storage, load shedding (red, hatched)
+  below 0 makes it larger (e.g. more resistive heating to replace lost district heat)
 Next to each compensation figure, a shift figure in GWh (power_shift for electricity,
 heat_shift for district heat): the change of every technology vs the no-disruption run
 over the event window, in its own direction (above 0 turned up, below 0 turned down; the
@@ -63,7 +63,7 @@ from scripts.disruption_plot_helpers import (  # noqa: E402
     BASE, case_label, duration_label, event_cells, load_config, ordered_years,
 )
 from scripts.outage_helpers import (  # noqa: E402
-    NON_SOURCE_GROUPS, POWER_CARRIERS, SUPPLY_ORDER, USE_ORDER, build_colors, group_of,
+    ELECTRIC_HEAT, NON_SOURCE_GROUPS, POWER_CARRIERS, SUPPLY_ORDER, USE_ORDER, build_colors, group_of,
     injections, is_interconnector, region_buses,
 )
 from scripts.plot_compensation import (  # noqa: E402
@@ -124,6 +124,9 @@ def collect(cfg, variant, durations, region, noise, cache_csv):
                          keep_default_na=False, na_values={c: [""] for c in
                                                            ("net_GWh", "pos_GWh", "neg_GWh")})
              if cache_csv.exists() else pd.DataFrame(columns=ENERGY_COLS))
+    if not cache.empty and cache.group.eq("Power-to-heat").any():
+        print(f"{cache_csv.name} merges heat pumps and resistive heaters (older cache): rebuilding it")
+        cache = pd.DataFrame(columns=ENERGY_COLS)
     if not cache.empty:
         cache["cut"] = cache.cut.astype(str).eq("True")
     requests = {}   # path -> {"key", "uses": [(year, hours, case, start, end)]}
@@ -161,6 +164,15 @@ def collect(cfg, variant, durations, region, noise, cache_csv):
             "net_GWh", "pos_GWh", "neg_GWh", "color"]
     return (pd.concat(frames, ignore_index=True)[cols] if frames
             else pd.DataFrame(columns=cols))
+
+
+def is_own_use(e, group):
+    """Does the group only use energy on these buses? Heat pumps and resistive heaters use
+    electricity but supply heat, so for them the energy flows in `e` decide."""
+    if group in ELECTRIC_HEAT:
+        flows = e[e.group == group]
+        return bool(flows.neg_GWh.sum() > flows.pos_GWh.sum())
+    return group in USE_ONLY
 
 
 def compensation(e, case):
@@ -210,7 +222,7 @@ def compensation(e, case):
             if abs(ds - du) < 1e-9 and abs(ds) < 1e-9:
                 continue
             comp[g] = ds - du
-            use_group = g in USE_ORDER and g not in SUPPLY_ORDER
+            use_group = is_own_use(e, g) or (g in USE_ORDER and g not in SUPPLY_ORDER)
             main = du if use_group or abs(du) > abs(ds) else ds
             direction[g] = "up" if main >= 0 else "down"
             style[g] = ("#dd2e23", False) if g == SHED else (col(g, "#a6a6a6"), use_group)
@@ -255,7 +267,8 @@ def comp_plot(results, cases, labels, solved, span, noun, min_gwh, min_share=1.0
                                pd.Series({OTHER: small.sum()})
                                if len(small) and abs(small.sum()) >= 0.05
                                else pd.Series(dtype=float)])
-    order = comp_order({k for s in merged.values() for k in s.index})
+    order = comp_order({k for s in merged.values() for k in s.index},
+                       {k for k, st in style.items() if st[1]})
 
     pos = x_positions(cases)
     fig, ax = plt.subplots(figsize=(12.5, 6.2), constrained_layout=True)
@@ -329,8 +342,9 @@ def comp_plot(results, cases, labels, solved, span, noun, min_gwh, min_share=1.0
     return fig
 
 
-HEAT_ELECTRIC = ("Heat pumps", "Resistive heaters")   # always shown in heat figures
-USE_ONLY = ["Electricity demand", "Heat demand", "Power-to-heat", "EV charging"]
+HEAT_ELECTRIC = ELECTRIC_HEAT   # always shown in heat figures
+USE_ONLY = ["Electricity demand", "Heat demand", "EV charging"]
+USE_RANK = ["Electricity demand", "Heat demand", *ELECTRIC_HEAT, "EV charging"]
 SMALL = "Small changes (merged)"
 
 
@@ -339,7 +353,8 @@ def shift(e, case):
     baseline), each in its own direction: + = turned up, - = turned down.
       producers, storage, load shedding   change of net output into the buses
       Import: <cable>                     change of net import
-      own use (demand, power-to-heat, EV charging; hatched)   change of use
+      own use (demand, heat pumps and resistive heaters on the
+                                          power buses, EV charging; hatched)   change of use
       Import: <cable> / Export: <cable>   change of the GROSS flow into / out of DK2
                                           (export hatched, like own use: + = more out)
     Cables are split so that less export never shows as more import.
@@ -365,21 +380,21 @@ def shift(e, case):
                 if value != 0:
                     out[name], style[name] = float(value), (col, hatched)
             continue
-        use = g in USE_ONLY
+        use = is_own_use(e, g)
         out[g] = float(part.neg_GWh.sum() if use else part.net_GWh.sum())
         style[g] = ("#dd2e23", False) if g == SHED else (col, use)
     return pd.Series(out, dtype=float), style
 
 
-def shift_order(names):
+def shift_order(names, own_use=()):
     def rank(name):
         g = "<interconnectors>" if name.startswith("Import: ") else name
         if name == SHED:
             return (3, 0, name)
-        if name in USE_ONLY:
-            return (1, USE_ONLY.index(name), name)
+        if name in USE_ONLY or (name in ELECTRIC_HEAT and name in own_use):
+            return (1, USE_RANK.index(name), name)
         if name.startswith("Export: "):   # flows out of DK2, next to own use
-            return (1, len(USE_ONLY), name)
+            return (1, len(USE_RANK), name)
         if name == SMALL:
             return (2, 0, name)
         return (0, SUPPLY_ORDER.index(g) if g in SUPPLY_ORDER else len(SUPPLY_ORDER), name)
@@ -410,7 +425,8 @@ def shift_plot(results, cases, labels, solved, span, what, min_frac=0.01, min_in
                                pd.Series({SMALL: small.sum()})
                                if len(small) and abs(small.sum()) >= 0.005 * scale
                                else pd.Series(dtype=float)])
-    order = shift_order({g for s in merged.values() for g in s.index})
+    order = shift_order({g for s in merged.values() for g in s.index},
+                        {g for g, st in style.items() if st[1]})
 
     pos = positions if positions is not None else x_positions(cases)
     fig, ax = plt.subplots(figsize=(12.5, 6.2), constrained_layout=True)

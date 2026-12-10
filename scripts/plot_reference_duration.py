@@ -7,6 +7,13 @@ All configured cases/durations are displayed; missing runs are marked, never zer
 Fuel produces electricity and urban-central district-heat figures. Existing
 multi-weather spread plots/caches are preserved.
 
+Bottom panel: change in the average DK2 electricity price (fuel heat figure: urban
+central heat price) in EUR/MWh, over the OUTAGE HOURS of that duration only, against the
+no-outage run in the SAME hours (duration_prices.py); the % of that no-outage price is written at each dot.
+The no-outage column lists the no-outage price per duration. Load-shedding prices are
+replaced as in plot_generator_profit.py (normal_prices there): electricity by the cost of
+the most expensive DK2 plant running, heat by the median normal price.
+
     python scripts/plot_reference_duration.py config/config.disruption_common.yaml config/config.interconnector_disruption.yaml
     python scripts/plot_reference_duration.py config/config.disruption_common.yaml config/config.fuel_disruption.yaml
 
@@ -23,10 +30,15 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.disruption_plot_helpers import BASE, CONFIGS, case_label, load_config
+from scripts.disruption_plot_helpers import (
+    BASE, CONFIGS, case_label, load_config,
+)
 from scripts.disruption_scenarios import scenario_definitions
 from scripts import plot_duration_spread as interconnector
 from scripts import plot_fuel_duration_spread as fuel
+from scripts.duration_prices import (
+    PRICE, add_prices, collect_prices, panel_label, price_limits, write_base_prices,
+)
 
 VARIANT = "2025"
 WEATHER = "2013-2014"
@@ -37,6 +49,17 @@ def value_label(value, _=None):
     # Preserve fractional GWh/MW and distinct linear ticks (e.g. 1.0 vs 1.2).
     return (f"{value:,.3f}".rstrip("0").rstrip(".")
             if abs(value) >= .001 or value == 0 else f"{value:.2g}")
+
+
+def bar_label(value, signed=False):
+    """Value on top of a bar: whole numbers from 10 up, one decimal from 1 to 10, two
+    below 1; trailing zeros dropped. Anything that would round to 0 shows as <0.01."""
+    size = abs(value)
+    if value and size < .005:
+        return "<0.01" if value > 0 else ">-0.01"
+    decimals = 0 if size >= 9.95 else 1 if size >= .995 else 2
+    text = f"{value:{'+' if signed and value else ''},.{decimals}f}"
+    return text.rstrip("0").rstrip(".") if decimals else text
 
 
 def reference_config(config):
@@ -52,14 +75,17 @@ def reference_config(config):
 
 
 def plot_reference(table, kind, cases, durations, labels, title, share_ref, label="DK2", fuel_campaign=False):
-    """Match the original spread style, with one value and a zero-to-value bar."""
+    """Match the original spread style, with one value and a zero-to-value bar. With
+    price columns (add_prices) a fourth panel shows the price change."""
     keys = ["case", "duration_hours"]
     if table.duplicated(keys).any():
         raise ValueError("Expected one reference-weather value per case and duration")
     data = table.assign(ens_GWh=table.ens_MWh / 1000)
     slots, widths = (fuel.layout(cases) if fuel_campaign else
                     (cases, [.4 if c == BASE else 1. for c in cases]))
-    fig, grid = plt.subplots(3, len(slots), figsize=(2.25 * sum(widths) + 2.6, 8.2),
+    panels = PANELS + ([PRICE] if PRICE in data else [])
+    fig, grid = plt.subplots(len(panels), len(slots),
+                             figsize=(2.25 * sum(widths) + 2.6, 2.7 * len(panels) + .1),
                              sharey="row", squeeze=False, constrained_layout=True,
                              gridspec_kw={"width_ratios": widths})
     for j, slot in enumerate(slots):
@@ -67,10 +93,13 @@ def plot_reference(table, kind, cases, durations, labels, title, share_ref, labe
             for ax in grid[:, j]:
                 ax.set_visible(False)
     axes = grid[:, [j for j, slot in enumerate(slots) if slot is not None]]
-    ylabels = fuel.panel_labels(kind, log=False)
+    event = "fuel cut" if fuel_campaign else "outage"
+    ylabels = {**fuel.panel_labels(kind, log=False),
+               PRICE: panel_label(kind, event)}
     has_missing = False
     for j, case in enumerate(cases):
         sub = data.loc[data.case.eq(case)]
+        base_rows = sub.sort_values("duration_hours")
         if case == BASE:
             # The same no-disruption network is repeated for each event window.
             sub = sub.iloc[:1]
@@ -82,18 +111,29 @@ def plot_reference(table, kind, cases, durations, labels, title, share_ref, labe
         positions = {h: x for x, h in enumerate(expected)}
         missing = [h for h in expected if h not in set(sub.duration_hours)]
         has_missing |= bool(missing)
-        for i, metric in enumerate(PANELS):
+        for i, metric in enumerate(panels):
             ax = axes[i, j]
+            if metric == PRICE:
+                ax.axhline(0, color="#1a1a1a", lw=.8, zorder=2)
+                if case == BASE:
+                    write_base_prices(ax, base_rows, interconnector.short_label)
             for row in sub.itertuples():
                 x, value = positions[row.duration_hours], getattr(row, metric)
+                if metric == PRICE and (case == BASE or pd.isna(value)):
+                    continue
                 ax.plot([x, x], [0, value], color="#d9d9d9", lw=9,
                         solid_capstyle="butt", zorder=1)
                 ax.scatter([x], [value], s=26, color="#1a1a1a", edgecolor="white",
                            lw=.7, zorder=3, clip_on=False)
-                text = value_label(value)
-                ax.annotate(text, (x, value), xytext=(0, 6), textcoords="offset points",
-                            ha="center", fontsize=7, color="#444444")
-            if missing:
+                text, up = bar_label(value), True
+                if metric == PRICE:
+                    text, up = bar_label(value, signed=True), value >= 0
+                    if pd.notna(row.price_change_pct):
+                        text += f"\n({row.price_change_pct:+,.0f}%)"
+                ax.annotate(text, (x, value), xytext=(0, 6 if up else -6),
+                            textcoords="offset points", ha="center",
+                            va="bottom" if up else "top", fontsize=7, color="#444444")
+            if missing and not (metric == PRICE and case == BASE):
                 ax.scatter([positions[h] for h in missing], [.04] * len(missing),
                            marker="x", color="#a65f00", s=24, zorder=4,
                            transform=ax.get_xaxis_transform())
@@ -101,7 +141,7 @@ def plot_reference(table, kind, cases, durations, labels, title, share_ref, labe
             ax.set_xticks(range(len(expected)),
                           (["no\nfuel cut" if fuel_campaign else "no\noutage"] if case == BASE
                            else [interconnector.short_label(h) for h in durations])
-                          if i == 2 else [""] * len(expected), fontsize=8)
+                          if i == len(panels) - 1 else [""] * len(expected), fontsize=8)
             ax.yaxis.set_major_formatter(plt.FuncFormatter(value_label))
             ax.grid(axis="y", color="#e6e6e6", lw=.6)
             ax.set_axisbelow(True)
@@ -114,6 +154,8 @@ def plot_reference(table, kind, cases, durations, labels, title, share_ref, labe
     for i, metric in enumerate(PANELS):
         top = data[metric].max() if not data.empty else 0.
         axes[i, 0].set_ylim(0, max(1., top * 1.2))
+    if PRICE in panels:   # can be negative; room for the two-line labels on both sides
+        axes[-1, 0].set_ylim(price_limits(data, .3))
     if fuel_campaign:
         fuel.add_share_axes(axes, share_ref, kind, label, log=False)
     else:
@@ -162,6 +204,8 @@ def main(*config_paths):
     if not refs_csv.exists() and source.exists():
         shutil.copyfile(source, refs_csv)
     refs = module.references(table, WEATHER, region, noise, refs_csv)
+    prices = collect_prices(table, region, shared / f"duration_prices_{label}.csv")
+    table = add_prices(table, prices)
     table.to_csv(directory / f"reference_duration_{label}_{VARIANT}_{WEATHER}.csv", index=False)
     for kind in (fuel.KINDS if is_fuel else ["electricity"]):
         data = table.loc[table.kind.eq(kind)] if is_fuel else table

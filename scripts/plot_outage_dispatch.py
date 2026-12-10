@@ -66,16 +66,8 @@ def _ordered(cols, order, interconnectors):
     return out + [c for c in cols if c not in out]
 
 
-def _shedding_note(shed):
-    shed = shed[shed > 0]
-    if shed.empty:
-        return "Load shedding: none"
-    return f"Load shedding: {shed.sum() / 1e3:,.1f} GWh, peak {shed.max():,.0f} MW, {len(shed)} h"
-
-
-def plot_balance(ax, bal, colors, resample="D", min_mw=1.0, note_loc="upper right"):
+def plot_balance(ax, bal, colors, resample="D", min_mw=1.0):
     # Two-sided stacked area: supply above 0, use below 0. resample=None -> hourly.
-    # note_loc: "upper right" or "lower right" for the load-shedding text box.
     # Returns legend handles (supply top-down, use).
     ics = interconnector_groups(bal)
     pos, neg = bal.clip(lower=0), bal.clip(upper=0)
@@ -115,10 +107,6 @@ def plot_balance(ax, bal, colors, resample="D", min_mw=1.0, note_loc="upper righ
     ax.text(0.003, 0.03, "use", transform=ax.transAxes, va="bottom", fontsize=8, color="#666")
 
     shed = bal.get("Load shedding", pd.Series(0.0, index=bal.index))
-    top = note_loc == "upper right"
-    ax.text(0.995, 0.97 if top else 0.03, _shedding_note(shed), transform=ax.transAxes,
-            ha="right", va="top" if top else "bottom",
-            fontsize=8.5, bbox=dict(boxstyle="round,pad=0.3", fc="white", ec="#cccccc"))
     days = shed[shed > 0].resample("D").max().dropna().index
     if resample and len(days):   # rug so short events stay visible after averaging
         ax.scatter(days, np.full(len(days), 0.0), marker="|", s=120, color="#d62728",
@@ -177,7 +165,7 @@ def plot_year(bal, label, kind, colors, resample="D", event=None):
         ax.axvspan(event[0], event[1], color=EVENT_SHADE, alpha=0.3, lw=0, zorder=0)
         ax.text(event[0], 1.0, " event", transform=ax.get_xaxis_transform(), ha="left",
                 va="bottom", fontsize=8, color="#4d4d4d")
-    supply, use = plot_balance(ax, bal, colors, resample, note_loc="lower right")
+    supply, use = plot_balance(ax, bal, colors, resample)
     ax.set_ylabel("GW (daily mean)" if resample == "D" else f"GW ({resample} mean)")
     ax.set_xlim(bal.index[0], bal.index[-1])
     loc = mdates.MonthLocator()

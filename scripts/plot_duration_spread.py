@@ -18,11 +18,16 @@ Each weather year picks its own event windows (event_windows.csv), so one durati
 different date in each year, and a longer outage can occasionally shed less than a
 shorter one (different window); the plot shows that as it is.
 
+Bottom panel (linear in every figure, can go below 0): change in the average DK2 electricity price
+over the OUTAGE HOURS, one dot per weather year, against no outage in the same weather year
+and hours; see duration_prices.py. The no-outage column lists the no-outage price per
+duration (lowest-highest weather year).
+
 Right-hand axes (last column) show the same values relative to one fixed number per
 variant, read from its no-outage network of the reference weather year:
-  peak             % of DK2 firm capacity: rated output of thermal plants and CHPs, hydro,
-                   hydrogen and batteries (no wind, solar, interconnectors or V2G); the
-                   firm groups of plot_spare_capacity.py
+  peak             % of DK2 peak total electricity demand: the highest hour of the year,
+                   everything used in DK2 (fixed demand, heat pumps and resistive heaters, EV
+                   charging net of V2G, hydrogen, grid losses), no exports or battery charging
   energy           % of DK2 annual electricity demand (reference year, no outage)
   hours            % of the year
 A second figure per variant shows only the reference and plotting.duration_spread.
@@ -39,6 +44,8 @@ Output: {output_root}/{campaign}/plots/duration_spread/
     duration_spread_<label>_<variant>_<focus_case>.png     reference + focus case only
     ..._linear.png                       the same two figures with linear y-axes
     duration_spread_<label>.csv     one row per variant, weather year, case and duration
+    duration_spread_<label>_price_changes.csv  prices and changes (EUR/MWh, %) per run
+    duration_prices_<label>.csv                average prices (cache)
     duration_spread_<label>_references.csv     the 100 % values of the right-hand axes
 """
 import sys
@@ -55,13 +62,16 @@ import pypsa
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.disruption_plot_helpers import YEAR_COLORS, load_config  # noqa: E402
 from scripts.disruption_plot_helpers import BASE, CONFIGS, case_label, event_cells  # noqa: E402
+from scripts.duration_prices import (  # noqa: E402
+    PRICE, add_prices, collect_prices, panel_label, price_limits, write_base_prices,
+)
 from scripts.outage_helpers import missing_demand, region_balance  # noqa: E402
 from scripts.plot_shedding_table import shedding  # noqa: E402
 from scripts.plot_spare_capacity import FIRM_ORDER, NOT_PRODUCERS, group  # noqa: E402
 
 FIRM_GROUPS = FIRM_ORDER + ["Battery"]   # V2G left out: depends on driving and plug-in
 DEFAULT_FOCUS = "se_de_dk1"              # second figure: reference + this case only
-REF_COLUMNS = ["path", "network_mtime", "firm_MW", "demand_MWh", "year_hours"]
+REF_COLUMNS = ["path", "network_mtime", "firm_MW", "demand_MWh", "year_hours", "peak_demand_MW"]
 PANELS = [("peak_MW", "peak load shedding\n(MW)"),
           ("ens_GWh", "energy not served\n(GWh, symlog)"),
           ("shedding_hours", "hours with\nload shedding (symlog)")]
@@ -133,13 +143,15 @@ def firm_capacity(n, region):
 
 
 def references(t, reference, region, noise, cache_csv):
-    """-> {variant: (firm MW, annual electricity demand MWh, hours in the year)} from each
+    """-> {variant: (firm MW, annual electricity demand MWh, hours in the year, peak total
+    electricity demand MW, weather year)} from each
     variant's no-outage network of the reference weather year (any solved year if that one
     is missing): the 100 % of the secondary y-axes. Cached like the metrics."""
     cache = {}
     if cache_csv.exists():
         old = pd.read_csv(cache_csv, dtype={"network_mtime": "int64"})
-        cache = {(r.path, r.network_mtime): r for r in old.itertuples()}
+        if set(REF_COLUMNS) <= set(old.columns):   # else an older cache: read again
+            cache = {(r.path, r.network_mtime): r for r in old.itertuples()}
     out, rows = {}, []
     for variant, g in t[t.case == BASE].groupby("variant", sort=False):
         pick = g[g.weather_year == reference]
@@ -147,13 +159,14 @@ def references(t, reference, region, noise, cache_csv):
         key = (r.path, int(r.network_mtime))
         if key in cache:
             c = cache[key]
-            vals = (c.firm_MW, c.demand_MWh, c.year_hours)
+            vals = (c.firm_MW, c.demand_MWh, c.year_hours, c.peak_demand_MW)
         else:
             print(f"reference values from {r.path}")
             n = pypsa.Network(r.path)
             demand = missing_demand(region_balance(n, region, "power", noise)).demand_MW
             w = n.snapshot_weightings.generators.reindex(demand.index).fillna(1.0)
-            vals = (firm_capacity(n, region), float((demand * w).sum()), float(w.sum()))
+            vals = (firm_capacity(n, region), float((demand * w).sum()), float(w.sum()),
+                    float(demand.max()))
         out[variant] = vals + (r.weather_year,)
         rows.append(dict(zip(REF_COLUMNS, key + vals)))
     pd.DataFrame(rows, columns=REF_COLUMNS).to_csv(cache_csv, index=False)
@@ -171,12 +184,13 @@ def pct_label(v, _=None):
 
 
 def add_share_axes(axes, ref, label, log=True):
-    """Right-hand % axis on the last column of each row. ref = (firm MW, demand MWh, year
-    hours, weather year). A twin axis with the same scale times a constant (also symlog:
+    """Right-hand % axis on the last column of each row. ref = references(): (firm MW,
+    demand MWh, year hours, peak demand MW, weather year). A twin axis with the same scale times a constant (also symlog:
     the linear threshold is scaled too), so its ticks sit exactly on the left values."""
-    firm, demand, year_h, year = ref
-    factors = {"peak_MW": (100 / firm if firm > 0 else None,
-                           f"% of {label} firm capacity\n(100 % = {firm:,.0f} MW)"),
+    _, demand, year_h, peak, year = ref
+    factors = {"peak_MW": (100 / peak if peak > 0 else None,
+                           f"% of {label} peak total\nelectricity demand\n"
+                           f"(100 % = {peak:,.0f} MW, {year})"),
                "ens_GWh": (100 / (demand / 1e3) if demand > 0 else None,
                            f"% of {label} annual electricity demand\n"
                            f"(100 % = {demand / 1e6:,.1f} TWh, {year})"),
@@ -208,7 +222,9 @@ def plot_variant(t, years, cases, durations, labels, title, share_ref=None, labe
     offset = {y: (order.index(y) - (len(years) - 1) / 2) * 0.09 for y in years}
     xs = {h: i for i, h in enumerate(durations)}
     widths = [0.4 if c == BASE else 1.0 for c in cases]
-    fig, axes = plt.subplots(len(PANELS), len(cases), figsize=(col_width * sum(widths) + 2.3, 8.2),
+    panels = PANELS + ([(PRICE, panel_label("electricity"))] if PRICE in t else [])
+    fig, axes = plt.subplots(len(panels), len(cases),
+                             figsize=(col_width * sum(widths) + 2.3, 2.7 * len(panels) + 0.1),
                              sharey="row", squeeze=False, constrained_layout=True,
                              gridspec_kw={"width_ratios": widths})
     t = t.assign(ens_GWh=t.ens_MWh / 1e3)
@@ -219,16 +235,21 @@ def plot_variant(t, years, cases, durations, labels, title, share_ref=None, labe
             pos = {durations[0]: 0}
         else:
             pos = xs
-        for i, (col, ylabel) in enumerate(PANELS):
+        for i, (col, ylabel) in enumerate(panels):
             ax = axes[i, j]
+            no_dots = col == PRICE and case == BASE   # the change is 0 by definition
+            if col == PRICE:
+                ax.axhline(0, color="#1a1a1a", lw=0.8, zorder=2)
+            if no_dots:
+                write_base_prices(ax, t[t.case == BASE], short_label)
             for h, g in sub.groupby("duration_hours"):
                 x = pos[h]
-                if len(g) > 1:   # min-max bar behind the dots
+                if len(g) > 1 and not no_dots:   # min-max bar behind the dots
                     ax.plot([x, x], [g[col].min(), g[col].max()], color="#d9d9d9", lw=9,
                             solid_capstyle="butt", zorder=1)
             for k, year in enumerate(years):
                 g = sub[sub.weather_year == year]
-                if g.empty:
+                if g.empty or no_dots:
                     continue
                 ref = k == 0
                 ax.scatter([pos[h] + offset[year] for h in g.duration_hours], g[col],
@@ -245,11 +266,11 @@ def plot_variant(t, years, cases, durations, labels, title, share_ref=None, labe
                 ax.spines[sp].set_visible(False)
             if case == BASE:
                 ax.set_xlim(-0.6, 0.6)
-                ax.set_xticks([0], ["no\noutage"] if i == len(PANELS) - 1 else [""])
+                ax.set_xticks([0], ["no\noutage"] if i == len(panels) - 1 else [""])
             else:
                 ax.set_xlim(-0.5, len(durations) - 0.5)
                 ax.set_xticks(range(len(durations)),
-                              [short_label(h) for h in durations] if i == len(PANELS) - 1
+                              [short_label(h) for h in durations] if i == len(panels) - 1
                               else [""] * len(durations), fontsize=8)
             if j == 0:
                 ax.set_ylabel(ylabel if log else ylabel.replace(", symlog", "")
@@ -259,6 +280,8 @@ def plot_variant(t, years, cases, durations, labels, title, share_ref=None, labe
                 top = float(t[col].max()) if len(t) else 0.0
                 top = (top * 2.0 if log and col in LINTHRESH else top * 1.08) if top > 0 else 1.0
                 axes[i, 0].set_ylim(0, max(top, 1.0))
+            if PRICE in t:
+                axes[-1, 0].set_ylim(price_limits(t, 0.08))
         n_years = sub.weather_year.nunique()
         name = "no outage\n(reference)" if case == BASE else case_label(case, labels)
         axes[0, j].set_title(f"{name}\n[{n_years}/{len(years)} years]", fontsize=9)
@@ -300,6 +323,9 @@ def main(*config_paths):
     t.to_csv(csv, index=False)
     refs = references(t, reference, region, noise,
                       fig_dir / f"duration_spread_{label}_references.csv")
+    prices = collect_prices(t, region, fig_dir / f"duration_prices_{label}.csv")
+    t = add_prices(t, prices)
+    t.to_csv(fig_dir / f"duration_spread_{label}_price_changes.csv", index=False)
     focus = str((opts.get("duration_spread") or {}).get("focus_case", DEFAULT_FOCUS))
     for variant, g in t.groupby("variant", sort=False):
         stems = list(dict.fromkeys(c for c in g.case if c != BASE))

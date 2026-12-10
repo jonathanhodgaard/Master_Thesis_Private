@@ -12,7 +12,7 @@ def energy_table():
     for case, values in [(plot.BASE, [20, 0, 0, 30, 90, 100, 0]),
                          ("se", [70, 20, 5, 10, 90, 0, 5])]:
         groups = [("supply", "Biomass CHP", "#999944"), ("supply", "Oil", "#333333"),
-                  ("supply", plot.SHED, "#dd2e23"), ("use", "Power-to-heat", "#44dd55"),
+                  ("supply", plot.SHED, "#dd2e23"), ("use", "Heat pumps", "#44dd55"),
                   ("use", "Electricity demand", "#aaaaaa"), ("link", "Øresund (SE)", "#55aa33"),
                   ("storage", "Storage", "#777777")]
         for (kind, group, color), value in zip(groups, values):
@@ -37,9 +37,9 @@ def test_shift_signs_cut_cables_and_balance():
     assert shift["Biomass CHP"] == 50
     assert shift["Oil"] == 20
     assert shift[plot.SHED] == 5
-    assert shift["Power-to-heat"] == -20  # less use, not a +20 compensation contribution
+    assert shift["Heat pumps"] == -20  # less use, not a +20 compensation contribution
     assert shift["Storage"] == 5
-    assert style["Power-to-heat"][1]
+    assert style["Heat pumps"][1]
     assert not style[plot.SHED][1]
     assert sum(value * (-1 if style[group][1] else 1) for group, value in shift.items()) == 0
     assert "Heat demand" not in shift
@@ -106,8 +106,8 @@ def test_compensation_keeps_old_figures_and_adds_power_outputs(tmp_path, monkeyp
     assert (directory / f"power_shift_{stem}.svg").exists()
     values = pd.read_csv(directory / f"power_shift_DK2_{variant}.csv").set_index("technology")
     assert values.at["Import: Øresund (SE)", "GWh"] == -100
-    assert values.at["Power-to-heat", "GWh"] == -20
-    assert values.at["Power-to-heat", "is_use"]
+    assert values.at["Heat pumps", "GWh"] == -20
+    assert values.at["Heat pumps", "is_use"]
     assert values.at["Import: Øresund (SE)", "cut"]
     net = values.loc["Net import: Øresund (SE)"]
     assert net.GWh == -100 and not net.in_figure

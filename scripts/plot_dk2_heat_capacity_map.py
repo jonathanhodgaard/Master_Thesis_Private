@@ -26,8 +26,8 @@ Figures (written to --out-dir, default results/plots/dk2_heat_capacity_map/):
   dk2_heat_capacity_plants.png    one dot per plant (vaerk_id), area = heat capacity,
       colour = technology group with the most capacity at that plant.
   dk2_heat_capacity_networks.csv  the per-network numbers behind the first figure.
-  dk2_heat_capacity_tech_pies.png the 10 largest networks as equal-size pies split by model
-      technology (8 groups: biomass/gas/waste CHP, gas/oil/biomass-waste boiler, electric,
+  dk2_heat_capacity_tech_pies.png the 10 largest networks as pies (area = heat capacity)
+      split by model technology (8 groups: biomass/gas/waste CHP, gas/oil/biomass-waste boiler, electric,
       solar thermal), labelled with the network's installed heat capacity in GW.
   dk2_heat_capacity_tech_table.png MW per network x technology for the 30 largest networks,
       plus the rest and the DK2 total.
@@ -47,6 +47,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
+from matplotlib.transforms import Bbox
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prepare_danish_heat_capacities as prep  # noqa: E402
@@ -180,16 +181,16 @@ def summarise_networks(df):
     return net.sort_values("heat_MW", ascending=False)
 
 
-def draw_base(ax):
+def draw_base(ax, xmax=13.15, inset=(0.79, 0.36, 0.2, 0.2)):
     """Draw DK2 (Bornholm as an inset in the sea east of Møn); return the inset axes."""
     dk2 = SHAPES[SHAPES["index"].isin(DK2_NUTS3)]
     aspect = 1 / np.cos(np.radians(55.5))
     dk2[dk2["index"] != BORNHOLM].plot(ax=ax, color=LAND, edgecolor=COAST, linewidth=0.5)
     ax.set_axis_off()
-    ax.set_xlim(10.85, 13.15)
+    ax.set_xlim(10.85, xmax)
     ax.set_ylim(54.53, 56.2)
     ax.set_aspect(aspect)
-    born = ax.inset_axes([0.79, 0.36, 0.2, 0.2])
+    born = ax.inset_axes(inset)
     dk2[dk2["index"] == BORNHOLM].plot(ax=born, color=LAND, edgecolor=COAST, linewidth=0.5)
     born.set_xlim(14.65, 15.2)
     born.set_ylim(54.98, 55.32)
@@ -358,6 +359,12 @@ def place_pies(pies, cos0):
     return {k: (v[0] / cos0, v[1]) for k, v in pos.items()}
 
 
+PIE_R_GW = 0.14             # pie radius (degrees of latitude) at 1 GW; area is proportional to GW
+PIE_XMAX = 14.1             # east edge of the pie map, leaves sea for the largest pie
+PIE_BIG_POS = (13.5, 55.3)  # lon, lat of the largest pie's centre
+PIE_BORNHOLM = (0.72, 0.05, 0.2, 0.2)  # Bornholm inset, axes fraction
+
+
 def plot_tech_pies(df, out, n=10):
     table = tech_table(df)
     top = table.head(n)
@@ -366,13 +373,15 @@ def plot_tech_pies(df, out, n=10):
     lat0 = 55.5
     cos0 = np.cos(np.radians(lat0))
 
-    fig = plt.figure(figsize=(11, 8.5))
-    ax = fig.add_axes([0.0, 0.0, 0.78, 0.9])
-    born = draw_base(ax)
+    fig = plt.figure(figsize=(12, 8.5))
+    ax = fig.add_axes([0.0, 0.0, 0.98, 0.9])
+    born = draw_base(ax, xmax=PIE_XMAX, inset=PIE_BORNHOLM)
     fig.canvas.draw()
 
-    # every pie the same size (radius in lat degrees): the mix matters, not the size
-    r_pie = 0.0975
+    # pie area = heat capacity, one scale for all (radius in lat degrees)
+    def radius(mw):
+        return PIE_R_GW * np.sqrt(mw / 1e3)
+
     pies = {}
     for name, row in top.iterrows():
         lon = centres.at[name, "wlon"] / centres.at[name, "varmekapacitet_MW"]
@@ -380,8 +389,11 @@ def plot_tech_pies(df, out, n=10):
         if lon > 14:  # Bornholm: move the point to where it sits in the inset
             disp = born.transData.transform((lon, lat))
             lon, lat = ax.transData.inverted().transform(disp)
-        pies[name] = dict(lon=lon, lat=lat, r=r_pie)
-    placed = place_pies(pies, cos0)
+        pies[name] = dict(lon=lon, lat=lat, r=radius(row["Total"]))
+    # the largest pie (Copenhagen) would cover the island: it goes in the sea, with a leader
+    big = top.index[0]
+    placed = place_pies({k: v for k, v in pies.items() if k != big}, cos0)
+    placed[big] = PIE_BIG_POS
 
     labels, pie_axes = [], []
     for name, p in pies.items():
@@ -396,6 +408,8 @@ def plot_tech_pies(df, out, n=10):
         vals = vals[vals > 0]
         pa.pie(vals.values, colors=[TECHS[t] for t in vals.index], startangle=90, counterclock=False,
                wedgeprops=dict(edgecolor="white", linewidth=1.0))
+        pa.set_xlim(-1, 1)  # pie() leaves a 25 % margin; without it the radius is exactly r
+        pa.set_ylim(-1, 1)
         pa.set_aspect("equal")
         pa.set_axis_off()
         pie_axes.append(pa)
@@ -403,12 +417,15 @@ def plot_tech_pies(df, out, n=10):
         labels.append((name, x, y, r, label))
 
     leg = ax.legend(handles=[plt.Rectangle((0, 0), 1, 1, color=c) for c in TECHS.values()],
-                    labels=list(TECHS), title="Model technology (heat capacity)", title_fontsize=8,
-                    loc="upper left", frameon=False, fontsize=8)
+                    labels=list(TECHS), title="Model technology (heat capacity)", title_fontsize=12,
+                    loc="upper left", bbox_to_anchor=(13.03, 56.16), bbox_transform=ax.transData,
+                    borderaxespad=0, alignment="left", frameon=False, fontsize=12)
     # labels: first of right / left / below / above that hits no pie, label or the legend
     fig.canvas.draw()
     rend = fig.canvas.get_renderer()
     taken = [leg.get_window_extent(rend)] + [pa.get_window_extent(rend) for pa in pie_axes]
+    dx, dy = ax.transData.transform((pies[big]["lon"], pies[big]["lat"]))
+    taken.append(Bbox.from_bounds(dx - 15, dy - 15, 30, 30))  # Copenhagen's location dot
     def overlap_area(a, b):
         w = min(a.x1, b.x1) - max(a.x0, b.x0)
         h = min(a.y1, b.y1) - max(a.y0, b.y0)
@@ -427,7 +444,7 @@ def plot_tech_pies(df, out, n=10):
         own = 1 + list(pies).index(name)  # this pie's own box in `taken`
         best = None
         for anchor, off, ha, va in candidates:
-            t = ax.annotate(label, anchor, xytext=off, textcoords="offset points", fontsize=8,
+            t = ax.annotate(label, anchor, xytext=off, textcoords="offset points", fontsize=11,
                             color=TEXT, ha=ha, va=va, zorder=7)
             box = t.get_window_extent(rend)
             cost = sum(overlap_area(box, b) for i, b in enumerate(taken) if i != own)
@@ -446,10 +463,10 @@ def plot_tech_pies(df, out, n=10):
     fig.suptitle(f"Technology mix of the {n} largest district-heating networks in DK2",
                  x=0.02, ha="left", fontsize=13, color=TEXT)
     fig.text(0.02, 0.925,
-             f"Share of each network's heat capacity by technology (all pies the same size; label = "
+             f"Share of each network's heat capacity by technology (pie area = "
              f"installed heat capacity). The {n} networks hold {shown:.0%} of the "
              f"{table.Total.sum() / 1e3:.2f} GW in the model.\n"
-             f"Black dot = network location (pies moved apart where they overlap). Only {n_bio} of "
+             f"Black dot = network location (Copenhagen's pie is moved out to sea; others only where they overlap). Only {n_bio} of "
              f"{len(table)} networks have biomass CHP.",
              fontsize=8.5, color=TEXT2, va="top")
     fig.savefig(out, dpi=200, bbox_inches="tight")

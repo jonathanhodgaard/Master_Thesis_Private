@@ -12,9 +12,9 @@ of the Snakemake workflow), one network variant (disruption.default_variant, e.g
             shedding in the whole simulated year: box 25-75 %, line = median, whiskers =
             min-max (top = peak missing capacity)
   x mark  = solved, but no shedding all year; nothing = not solved
-  right   = the same MW as % of DK2 firm capacity (thermal plants and CHPs, hydro, hydrogen,
-            batteries; no wind, solar, interconnectors or V2G), read from the variant's
-            no-outage network of the reference weather year, as in plot_duration_spread.py
+  right   = the same MW as % of DK2 peak total electricity demand (highest hour of the
+            year), read from the variant's no-outage network of the reference weather year,
+            as in plot_duration_spread.py
 Hours at or below plotting.shed_noise_mw are not shedding (same rule as the other
 duration plots). Each weather year picks its own event windows (event_windows.csv).
 A second figure has one panel with only the reference and plotting.duration_spread.
@@ -31,7 +31,7 @@ Output: {output_root}/{campaign}/plots/duration_boxes/
     duration_boxes_<label>_<variant>_<focus_case>.png    reference + focus case only
     duration_boxes_<label>_<variant>_hourly.csv   one row per hour with shedding (cache)
     duration_boxes_<label>_<variant>_runs.csv     one row per solved run (cache)
-    duration_boxes_<label>_<variant>_references.csv   firm capacity (cache)
+    duration_boxes_<label>_<variant>_references.csv   right-hand axis 100 % (cache)
 """
 import sys
 from pathlib import Path
@@ -147,23 +147,25 @@ def draw_panel(ax, runs, shed, cases, durations, labels, colors, offset, step):
     return len(slots)
 
 
-def add_firm_axis(ax, firm, label):
-    """Right-hand axis: the same MW as % of the region's firm capacity (a twin axis with
-    the limits times a constant, so its ticks sit exactly on the left values)."""
-    k = 100 / firm
+def add_demand_axis(ax, peak, label):
+    """Right-hand axis: the same MW as % of the region's peak total electricity demand (a
+    twin axis with the limits times a constant, so its ticks sit on the left values)."""
+    k = 100 / peak
     tw = ax.twinx()
     lo, hi = ax.get_ylim()
     tw.set_ylim(lo * k, hi * k)
     tw.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:,.0f} %"))
-    tw.set_ylabel(f"% of {label} firm capacity\n(100 % = {firm:,.0f} MW)", fontsize=9)
+    tw.set_ylabel(f"% of {label} peak total electricity demand\n(100 % = {peak:,.0f} MW)",
+                  fontsize=9)
     tw.spines["top"].set_visible(False)
 
 
 def box_plot(runs, hourly, years, cases, durations, labels, title, panels=None,
-             firm=None, label="DK2"):
+             peak=None, label="DK2"):
     """Stacked panels (shared y-axis), by default two: reference + single outages,
     combined outages. panels = list of case lists, one per panel (e.g. [[BASE, case]]).
-    firm = the region's firm capacity (MW) for a right-hand % axis, None = no such axis."""
+    peak = the region's peak total electricity demand (MW) for a right-hand % axis, None =
+    no such axis."""
     colors = {y: YEAR_COLORS[i % len(YEAR_COLORS)] for i, y in enumerate(years)}
     step = GROUP_WIDTH / len(years)
     offset = {y: (i - (len(years) - 1) / 2) * step for i, y in enumerate(years)}
@@ -182,9 +184,9 @@ def box_plot(runs, hourly, years, cases, durations, labels, title, panels=None,
         ax.set_xlim(-0.7, max(n_slots) - 1 + 0.7)
     ymax = max([float(v.max()) for v in shed.values() if len(v)] + [1.0])
     axes[0].set_ylim(0, ymax * 1.06)
-    if firm and firm > 0:
+    if peak and peak > 0:
         for ax in axes:
-            add_firm_axis(ax, firm, label)
+            add_demand_axis(ax, peak, label)
     solved = set(runs.weather_year)
     handles = [plt.Rectangle((0, 0), 1, 1, facecolor=colors[y], alpha=0.55 if y in solved
                              else 0.15, edgecolor=colors[y]) for y in years]
@@ -233,13 +235,13 @@ def main(*config_paths):
     figures = [(None, "")]
     if focus in cases:
         figures.append(([[BASE, focus]], f"_{focus}"))
-    # firm capacity of the variant's no-outage network (reference year), as in duration_spread
+    # peak total demand of the variant's no-outage network (reference year), as in duration_spread
     refs = references(runs.assign(variant=variant), reference, region, noise,
                       Path(f"{stem}_references.csv"))
-    firm = refs[variant][0] if variant in refs else None
+    peak = refs[variant][3] if variant in refs else None
     for panels, suffix in figures:
         fig = box_plot(runs, hourly, years, cases, durations, labels, title, panels=panels,
-                       firm=firm, label=label)
+                       peak=peak, label=label)
         png = Path(f"{stem}{suffix}.png")
         fig.savefig(png, dpi=200, bbox_inches="tight")
         plt.close(fig)

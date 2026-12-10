@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""How much more (or less) does each DK2 technology earn in each disruption case?
-Heatmap of the change in short-run profit compared with no outage, per installed MW.
+"""What does each DK2 technology earn in the WHOLE YEAR, after paying its annualised
+capex, in each disruption case? Heatmap of the yearly net profit per installed MW.
 
 Standalone (not part of the Snakemake workflow); run by scripts/run_duration_plots.sh
 (step `profit`). Event dates come from the baseline analysis (event_windows.csv): one
-window per weather year and duration, shared by every case of that duration, so all cases
-are summed over the SAME event hours.
+window per weather year and duration, shared by every case of that duration. The profit
+covers the whole simulated year, so effects outside the event are included.
 Also supports fuel campaigns (runner step fuelprofit). --variant 2025 --reference-year
 selects 2025 and only the configured reference weather year, keeping the same profit
 calculation and scarcity-price replacement as for interconnector outages.
@@ -14,15 +14,16 @@ Figures (variant plotting.generator_profit.variant, default disruption.default_v
 one heatmap per weather year and duration in plotting.generator_profit.duration_hours
 (default 720 and 2160 h = 30 and 90 days). Rows = DK2 technologies, columns = the
 disruption cases; a grey column on the left gives the no-outage profit for reference.
-  colour / number  change in profit vs no outage, k€ per MW of electric capacity
-  (percent)        the same change relative to the no-outage profit, shown only where
-                   that profit is at least plotting.generator_profit.min_base_keur_per_mw
-                   (default 1 k€/MW), otherwise it would divide by ~0
+  number           net profit of the year in that case, k€ per MW of electric capacity
+  (number), colour change vs no outage, k€ per MW (capex is the same in both: it cancels)
+
+Net profit = short-run profit - annualised capex. Capex = the model's capital_cost
+(annuity of a new plant plus fixed O&M) x capacity, also for plants that already exist;
+batteries include charger and storage. A CHP's whole capex is divided by its electric MW.
 
 Short-run profit of a unit = every flow in and out valued at its own bus's price, over the
-event hours: electricity (AC price, or the low-voltage price for rooftop solar and home
-batteries), heat for CHPs, fuel, CO2, minus the operating cost. Capital costs are left out
-(they are the same in every case and cancel in the comparison). Batteries: electricity
+year: electricity (AC price, or the low-voltage price for rooftop solar and home
+batteries), heat for CHPs, fuel, CO2, minus the operating cost. Batteries: electricity
 discharged minus electricity charged.
 
 Scarcity hours: where an electricity price is at or above the load-shedding price
@@ -33,12 +34,12 @@ value: no plant can set such a price, so it comes from DK2 shedding, an imported
 or storage / heat carrying the shedding value into a neighbouring hour. The price is then
 replaced by the short-run cost of the MOST EXPENSIVE DK2 plant running in that hour (in
 those hours every plant runs flat out, so the last one dispatched is the marginal
-technology):
+technology). That plant (usually oil) thus earns nothing from scarcity:
     cost = (fuel price + operating cost - sum of other outputs x their price) / eff
 where the other outputs are CO2 (adds its cost) and, for CHPs, heat (lowers the cost).
 If no plant runs, the most expensive DK2 plant that exists is used. Fuel, heat and CO2
 prices can carry the shedding value too (e.g. the waste burnt in the waste CHP): where one
-is at or above the threshold it is replaced by that bus's median over the other event
+is at or above the threshold it is replaced by that bus's median over the other
 hours, before the plant costs above are computed.
 
 Reads {output_root}/base_cases/{variant}/{weather_year}/event_windows.csv and every
@@ -48,8 +49,9 @@ network_solved.nc that exists. Run from the repository root, config files merged
 
 Output: {output_root}/{campaign}/plots/generator_profit/
     generator_profit_<label>_<variant>_<weather year>_<hours>h.png
-    generator_profit_<label>.csv     profit (EUR), capacity (MW), change per MW and in %,
-                                     per technology, case, weather year and duration
+    generator_profit_<label>_<variant>.csv     yearly profit and capex (EUR), capacity (MW), net
+                                     profit and its change per MW, per technology, case,
+                                     weather year and duration
 """
 import argparse
 import re
@@ -73,7 +75,6 @@ from scripts.disruption_plot_helpers import (  # noqa: E402
 from scripts.outage_helpers import POWER_RULES  # noqa: E402
 
 DEFAULT_HOURS = [720, 2160]
-DEFAULT_MIN_BASE = 1.0          # k€/MW: smallest no-outage profit for which % is shown
 ROW_ORDER = ["Offshore wind", "Onshore wind", "Solar", "Rooftop solar", "Hydro", "Nuclear",
              "Waste CHP", "Biomass CHP", "Biomass power", "Gas CHP", "Coal", "Gas turbines",
              "Oil", "Hydrogen", "Battery", "EV discharging (V2G)", "Other"]
@@ -106,8 +107,11 @@ def link_flows(n, links, sn):
     return out
 
 
-def economics(n, region, window, scarcity):
-    """-> (DataFrame group x [profit EUR, capacity MW], replaced hours, heat check)."""
+def normal_prices(n, region, window, scarcity):
+    """-> (bus prices over the window with every load-shedding price replaced, see the
+    module docstring; hours with a replaced electricity price (bool Series); replaced
+    fuel/heat/CO2 prices (bool DataFrame); the DK2 fuel -> electricity plants).
+    Also used by plot_reference_duration.py."""
     sn = n.snapshots[(n.snapshots >= window[0]) & (n.snapshots < window[1])]
     ac, lv = region, f"{region} low voltage"
     elec = [ac, lv]
@@ -117,7 +121,11 @@ def economics(n, region, window, scarcity):
     # is linked to scarce electricity): such hours get the bus's median normal price
     other = [b for b in lam.columns if b not in elec]
     bad = lam[other] >= scarcity
-    lam[other] = lam[other].mask(bad, lam[other].where(~bad).median(), axis=1)
+    normal = lam[other].where(~bad).median()
+    if normal.isna().any():   # scarce in every hour of the window: median of the year
+        year = n.buses_t.marginal_price[other]
+        normal = normal.fillna(year.where(year < scarcity).median())
+    lam[other] = lam[other].mask(bad, normal, axis=1)
 
     # plants that turn a fuel into electricity (CHPs, oil, gas turbines, ...)
     plants = L.index[L.bus1.isin(elec) & ~L.bus0.isin(elec) & (L.p_nom_opt > 1)
@@ -143,6 +151,16 @@ def economics(n, region, window, scarcity):
         hit = lam[b] >= scarcity
         scarce |= hit
         lam.loc[hit, b] = replacement[hit]
+    return lam, scarce, bad, plants
+
+
+def economics(n, region, window, scarcity):
+    """-> (DataFrame group x [profit EUR over the window (before capex), capacity MW,
+    annualised capex EUR/year], replaced hours, heat check)."""
+    lam, scarce, bad, plants = normal_prices(n, region, window, scarcity)
+    sn = lam.index
+    elec = [region, f"{region} low voltage"]
+    L, P = n.links, ports(n.links)
 
     used = {b for k in plants for i in P
             if isinstance(b := L.at[k, f"bus{i}"], str) and b in bad.columns}
@@ -150,10 +168,11 @@ def economics(n, region, window, scarcity):
 
     rows = {}
 
-    def add(g, profit, cap):
-        r = rows.setdefault(g, [0.0, 0.0])
+    def add(g, profit, cap, capex):
+        r = rows.setdefault(g, [0.0, 0.0, 0.0])
         r[0] += profit
         r[1] += cap
+        r[2] += capex
 
     G = n.generators[n.generators.bus.isin(elec)
                      & ~n.generators.carrier.str.contains("shedding")]
@@ -162,7 +181,7 @@ def economics(n, region, window, scarcity):
              else pd.Series(0.0, index=sn))
         mc = n.get_switchable_as_dense("Generator", "marginal_cost").loc[sn, g]
         add(group(G.at[g, "carrier"]), float((p * (lam[G.at[g, "bus"]] - mc)).sum()),
-            float(G.at[g, "p_nom_opt"]))
+            float(G.at[g, "p_nom_opt"]), float(G.at[g, "p_nom_opt"] * G.at[g, "capital_cost"]))
 
     # plants: profit = -sum_i p_i x price(bus_i) - operating cost x p0 (all ports)
     flows = link_flows(n, plants, sn)
@@ -173,29 +192,42 @@ def economics(n, region, window, scarcity):
             if isinstance(b, str) and b in lam:
                 profit = profit - f[k] * lam[b]
         add(group(L.at[k, "carrier"]), float(profit.sum()),
-            float(L.at[k, "p_nom_opt"] * L.at[k, "efficiency"]))
+            float(L.at[k, "p_nom_opt"] * L.at[k, "efficiency"]),
+            float(L.at[k, "p_nom_opt"] * L.at[k, "capital_cost"]))
 
-    # batteries / V2G: electricity discharged minus electricity charged
+    # batteries / V2G: electricity discharged minus electricity charged; capex of the
+    # charger, discharger and (once, with the discharger) the storage behind it
     for k in L.index[L.carrier.str.contains("battery|V2G") & (L.bus0.isin(elec) | L.bus1.isin(elec))
                      & (L.p_nom_opt > 1)]:
         g = group(L.at[k, "carrier"])
+        capex = float(L.at[k, "p_nom_opt"] * L.at[k, "capital_cost"])
         if L.at[k, "bus1"] in elec:     # discharger
             out = -n.links_t.p1.loc[sn, k]
+            store = n.stores[n.stores.bus == L.at[k, "bus0"]]
+            capex += float((store.e_nom_opt * store.capital_cost).sum())
             add(g, float((out * lam[L.at[k, "bus1"]]).sum()),
-                float(L.at[k, "p_nom_opt"] * L.at[k, "efficiency"]))
+                float(L.at[k, "p_nom_opt"] * L.at[k, "efficiency"]), capex)
         else:                           # charger: pays for the electricity
-            add(g, -float((n.links_t.p0.loc[sn, k] * lam[L.at[k, "bus0"]]).sum()), 0.0)
+            add(g, -float((n.links_t.p0.loc[sn, k] * lam[L.at[k, "bus0"]]).sum()), 0.0,
+                capex)
 
-    df = pd.DataFrame(rows, index=["profit", "capacity_MW"]).T
+    df = pd.DataFrame(rows, index=["profit", "capacity_MW", "capex"]).T
     df = df[df.capacity_MW > 1]
     return df, int(scarce.sum()), other_scarce
 
 
+def number(v):
+    """Signed, one decimal; no "-0.0"."""
+    v = round(float(v), 1)
+    return "0.0" if v == 0 else f"{v:+,.1f}"
+
+
 def plot_heatmap(table, cases, labels, title, note, baseline_label="no outage"):
-    """table: rows = technologies; columns base_keur_per_mw, and per case delta / pct."""
+    """table: rows = technologies; columns base_keur_per_mw, and per case net / delta
+    (k€/MW): net profit in the case, and its change vs the baseline (the colour)."""
     techs = [t for t in ROW_ORDER if t in table.index] + sorted(set(table.index) - set(ROW_ORDER))
     delta = pd.DataFrame({c: table[("delta", c)] for c in cases}).reindex(techs)
-    pct = pd.DataFrame({c: table[("pct", c)] for c in cases}).reindex(techs)
+    net = pd.DataFrame({c: table[("net", c)] for c in cases}).reindex(techs)
     base = table["base_keur_per_mw"].reindex(techs)
 
     vals = delta.to_numpy(dtype=float)
@@ -212,20 +244,20 @@ def plot_heatmap(table, cases, labels, title, note, baseline_label="no outage"):
     ax0.imshow(np.zeros((len(techs), 1)), cmap=LinearSegmentedColormap.from_list(
         "g", ["#f7f7f5", "#f7f7f5"]), aspect="auto")
     for r, v in enumerate(base):
-        ax0.text(0, r, "–" if not np.isfinite(v) else f"{v:,.1f}", ha="center", va="center",
+        ax0.text(0, r, "–" if not np.isfinite(v) else number(v), ha="center", va="center",
                  fontsize=8.5, color="#3d3d3a")
-    ax0.set_xticks([0], [f"{baseline_label}\n(k€/MW)"], fontsize=8.5)
+    ax0.set_xticks([0], [f"{baseline_label}\nnet profit\n(k€/MW)"], fontsize=8.5)
     ax0.set_yticks(range(len(techs)), techs, fontsize=9)
 
     im = ax.imshow(vals, cmap=CMAP, norm=norm, aspect="auto")
     for r in range(len(techs)):
         for c in range(len(cases)):
-            v, p = vals[r, c], pct.iat[r, c]
+            v = vals[r, c]
             if not np.isfinite(v):
                 ax.text(c, r, "not solved", ha="center", va="center", fontsize=7,
                         color="#8a8a8a")
                 continue
-            txt = f"{v:+,.1f}" + (f"\n({p:+,.0f} %)" if np.isfinite(p) else "")
+            txt = f"{number(net.iat[r, c])}\n({number(v)})"
             dark = abs(norm(v) - 0.5) > 0.32
             ax.text(c, r, txt, ha="center", va="center", fontsize=7.5,
                     color="#ffffff" if dark else "#1a1a1a")
@@ -242,7 +274,7 @@ def plot_heatmap(table, cases, labels, title, note, baseline_label="no outage"):
         a.grid(which="minor", color="#ffffff", lw=2)
         a.tick_params(which="minor", length=0)
     cb = fig.colorbar(im, ax=ax, shrink=0.8, pad=0.01, extend="both")
-    cb.set_label(f"change in profit vs {baseline_label} (k€ per MW)", fontsize=8.5)
+    cb.set_label(f"change in net profit vs {baseline_label} (k€ per MW)", fontsize=8.5)
     cb.ax.tick_params(labelsize=8)
     fig.suptitle(title, fontsize=10)
     fig.text(0.01, -0.01, note, fontsize=7.5, color="#5c5c58", ha="left", va="top")
@@ -260,7 +292,6 @@ def main(*config_paths, variant=None, reference_year=False):
         year = cfg["default_weather_year"]
         cfg = {**cfg, "weather_years": {year: cfg["weather_years"][year]}}
     durations = [int(h) for h in (opts.get("duration_hours") or DEFAULT_HOURS)]
-    min_base = float(opts.get("min_base_keur_per_mw", DEFAULT_MIN_BASE))
     baseline_label = "no fuel cut" if cfg["campaign"] == "fuel" else "no outage"
     fig_dir = Path(cfg["output_root"]) / cfg["campaign"] / "plots" / "generator_profit"
     fig_dir.mkdir(parents=True, exist_ok=True)
@@ -283,8 +314,9 @@ def main(*config_paths, variant=None, reference_year=False):
             scarcity, costliest = shedding_price_threshold(n)
             print(f"  load-shedding price threshold {scarcity:,.0f} €/MWh "
                   f"(1.1 x costliest plant: {costliest})")
-            df, n_scarce, other_scarce = economics(n, region, (cell["start"], cell["end"]),
-                                                   scarcity)
+            year = (n.snapshots[0], n.snapshots[-1] + pd.Timedelta(hours=1))
+            df, n_scarce, other_scarce = economics(n, region, year, scarcity)
+            df["net"] = df.profit - df.capex
             if other_scarce:
                 print(f"  {other_scarce} hours with a fuel/heat/CO2 price >= {scarcity:,.0f} "
                       "€/MWh at a DK2 plant: replaced by that bus's median normal price")
@@ -294,18 +326,17 @@ def main(*config_paths, variant=None, reference_year=False):
         cases = [c for c in cell["paths"] if c != BASE]
         base = data[BASE]
         table = pd.DataFrame(index=sorted(set().union(*[d.index for d in data.values()])))
-        table["base_keur_per_mw"] = base.profit / base.capacity_MW / 1e3
+        table["base_keur_per_mw"] = base.net / base.capacity_MW / 1e3
         for case in cases:
             if case in data:
                 d = data[case].reindex(table.index)
-                diff = d.profit - base.profit.reindex(table.index)
+                diff = d.net - base.net.reindex(table.index)
                 cap = base.capacity_MW.reindex(table.index).fillna(d.capacity_MW)
                 table[("delta", case)] = diff / cap / 1e3
-                ok = table.base_keur_per_mw >= min_base
-                table[("pct", case)] = (diff / base.profit.reindex(table.index) * 100).where(ok)
+                table[("net", case)] = d.net / cap / 1e3
             else:
                 table[("delta", case)] = np.nan
-                table[("pct", case)] = np.nan
+                table[("net", case)] = np.nan
             for tech in table.index:
                 if case in data and tech in data[case].index:
                     rows.append({"variant": cell["variant"], "weather_year": cell["year"],
@@ -314,8 +345,10 @@ def main(*config_paths, variant=None, reference_year=False):
                                  "profit_EUR": data[case].at[tech, "profit"],
                                  "base_profit_EUR": base.profit.get(tech, np.nan),
                                  "capacity_MW": data[case].at[tech, "capacity_MW"],
+                                 "capex_EUR_per_year": data[case].at[tech, "capex"],
+                                 "base_net_keur_per_MW": table.at[tech, "base_keur_per_mw"],
+                                 "net_keur_per_MW": table.at[tech, ("net", case)],
                                  "delta_keur_per_MW": table.at[tech, ("delta", case)],
-                                 "delta_pct": table.at[tech, ("pct", case)],
                                  "scarcity_hours_replaced": scarce[case],
                                  "shedding_threshold_EUR_per_MWh": thresholds[case]})
 
@@ -323,15 +356,15 @@ def main(*config_paths, variant=None, reference_year=False):
                              if scarce.get(c))
         lo, hi = min(thresholds.values()), max(thresholds.values())
         thr = f"{lo:,.0f}" if round(lo) == round(hi) else f"{lo:,.0f}–{hi:,.0f}"
-        note = ("Short-run profit over the event hours: electricity, heat (CHPs), fuel and "
-                "CO2 at their bus prices, minus operating cost; no capital costs.\n"
+        note = ("Net profit of the whole year = electricity, heat (CHPs), fuel and CO2 at "
+                "their bus prices, minus operating cost and annualised capex (existing plants "
+                "too), per MW of electric capacity.\n"
+                f"In brackets and as colour: change vs {baseline_label}.\n"
                 f"Hours with an electricity price ≥ {thr} €/MWh (load-shedding value: "
                 "1.1 × the most expensive plant in the model) are priced at the cost of the "
                 "most expensive DK2 plant running"
-                + (f" — hours replaced: {replaced}." if replaced else " (none here).")
-                + f"\n% = change relative to the {baseline_label} profit, shown where that is "
-                f"≥ {min_base:g} k€/MW.")
-        title = (f"Change in short-run profit of {label}'s technologies vs {baseline_label} – "
+                + (f" — hours replaced: {replaced}." if replaced else " (none here)."))
+        title = (f"Yearly profit after annualised capex of {label}'s technologies – "
                  f"{cell['variant']}, weather {cell['year']}: {duration_label(cell['hours'])} "
                  f"event {cell['start']:%d %b %H:%M} – {cell['end']:%d %b %H:%M} "
                  "(model calendar)")
@@ -344,7 +377,7 @@ def main(*config_paths, variant=None, reference_year=False):
 
     if rows:
         out = pd.DataFrame(rows)
-        out.to_csv(fig_dir / f"generator_profit_{label}.csv", index=False, float_format="%.3f")
+        out.to_csv(fig_dir / f"generator_profit_{label}_{variant}.csv", index=False, float_format="%.3f")
         print(out.to_string(index=False))
 
 
