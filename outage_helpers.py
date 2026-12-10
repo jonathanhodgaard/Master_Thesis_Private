@@ -115,7 +115,8 @@ POWER_RULES = [
     (r"oil", "Oil"),
     (r"OCGT|CCGT", "Gas turbines"),
     (r"coal|lignite", "Coal"),
-    (r"heat pump|resistive heater", "Power-to-heat"),
+    (r"heat pump", "Heat pumps"),                   # power-to-heat, shown separately
+    (r"resistive heater", "Resistive heaters"),
     (r"BEV charger", "EV charging"),                # grid -> EV battery (driving + V2G later)
     (r"V2G", "EV discharging (V2G)"),               # EV battery -> grid
     (r"battery", "Battery"),
@@ -145,7 +146,8 @@ SUPPLY_ORDER = ["Nuclear", "Hydro", "Waste CHP", "Biomass CHP", "Biomass power",
                 "Heat pumps", "Resistive heaters",
                 "Offshore wind", "Onshore wind", "Solar", "Battery", "EV discharging (V2G)", "Hydrogen", "Thermal storage",
                 "<interconnectors>", "Other", "Load shedding"]
-USE_ORDER = ["Electricity demand", "Heat demand", "Power-to-heat", "EV charging", "Hydrogen",
+USE_ORDER = ["Electricity demand", "Heat demand", "Heat pumps", "Resistive heaters",
+             "EV charging", "Hydrogen",
              "Battery", "Thermal storage", "<interconnectors>", "Other"]
 
 # storage only shifts energy that something else supplied: not a source, not a demand
@@ -166,7 +168,7 @@ GROUP_CARRIER = {
     "Waste CHP": "waste CHP", "Biomass power": "biomass",
     "Gas turbines": "OCGT", "Coal": "coal",
     "Gas boilers": "urban decentral gas boiler", "Biomass boilers": "urban decentral biomass boiler",
-    "Heat pumps": "urban central air heat pump", "Power-to-heat": "urban central air heat pump",
+    "Heat pumps": "urban central air heat pump",
     "Resistive heaters": "urban central resistive heater",
     "EV charging": "BEV charger", "Battery": "home battery", "Hydrogen": "H2 Electrolysis",
     "Thermal storage": "urban central water tanks discharger",
@@ -184,7 +186,7 @@ COLOR_OVERRIDES = {
     "Great Belt (DK1)": "#c48be3",       # DC link, lighter purple
     # adjacent PyPSA-Eur greens are too similar: heat pump #6cfb6b vs resistive heater
     # #8cdf85 / BEV charger #baf238
-    "Resistive heaters": "#d8f9b8",      # PyPSA-Eur generic 'resistive heater'
+    "Resistive heaters": "#238b45",      # dark green: clear next to the heat pumps, hatched too
     "EV charging": "#5fb3b3",
     "EV discharging (V2G)": "#1f6f6f",   # darker shade of EV charging (PyPSA-Eur V2G #e5ffa8 too pale)
     "Biomass power": "#5f5b1d",          # PyPSA-Eur #baa741 ~ biomass CHP #9d9042

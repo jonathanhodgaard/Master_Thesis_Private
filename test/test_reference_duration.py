@@ -32,15 +32,74 @@ def sample():
                     rows.append(dict(variant=variant, weather_year=year, kind=kind,
                                      case=case, duration_hours=duration, peak_MW=value,
                                      ens_MWh=value * 100, shedding_hours=2,
-                                     path="fixture", network_mtime=1))
+                                     event_start=pd.Timestamp("2013-12-01"),
+                                     event_end=pd.Timestamp("2013-12-01") + pd.Timedelta(hours=duration),
+                                     path=f"fixture_{case}", network_mtime=1))
     return pd.DataFrame(rows)
 
 
+def fake_prices(table, region, cache_csv):
+    """No outage: 50 EUR/MWh (1 d), 80 (30 d). Outage: +10 electricity, -20 heat."""
+    rows = []
+    for r in table.drop_duplicates(plot.PRICE_KEY).itertuples():
+        base, out = {24: 50., 720: 80.}[r.duration_hours], not r.path.endswith(plot.BASE)
+        rows.append((r.path, r.network_mtime, str(r.event_start), str(r.event_end),
+                     base + 10 * out, base - 20 * out, 0, 0))
+    return pd.DataFrame(rows, columns=plot.PRICE_COLS)
+
+
 class ReferenceDurationTests(unittest.TestCase):
+    def test_price_change_uses_no_outage_price_of_same_duration(self):
+        table = sample().query("variant == '2025' and weather_year == '2013-2014'")
+        out = plot.add_prices(table, fake_prices(table, None, None))
+        se = out[out.case.eq("se")].set_index(["kind", "duration_hours"])
+        self.assertEqual(se.at[("electricity", 24), "price_change"], 10.)
+        self.assertEqual(se.at[("electricity", 24), "price_change_pct"], 20.)
+        self.assertEqual(se.at[("electricity", 720), "price_change_pct"], 12.5)
+        self.assertEqual(se.at[("district_heat", 720), "price_change"], -20.)
+        self.assertTrue(out[out.case.eq(plot.BASE)].price_change.eq(0).all())
+
+    def test_price_panel_labels_and_negative_changes(self):
+        table = sample().query("variant == '2025' and weather_year == '2013-2014'")
+        out = plot.add_prices(table, fake_prices(table, None, None))
+        for kind, label in [("electricity", "+10\n(+20%)"), ("district_heat", "-20\n(-40%)")]:
+            fig = plot.plot_reference(out[out.kind.eq(kind)], kind, [plot.BASE, "oil_33pct"],
+                                      [24, 720], {}, "t", (2000., 17e6, 8760., plot.WEATHER),
+                                      fuel_campaign=True)
+            base, cut = fig.axes[6:8]
+            self.assertIn(label, [t.get_text() for t in cut.texts])
+            self.assertIn("1 d: 50", base.texts[0].get_text())
+            self.assertEqual(len(base.collections), 0)
+            self.assertEqual(cut.get_ylim()[0] < 0, kind == "district_heat")
+            self.assertEqual(len(fig.axes), 11)  # eight panels + three percent axes
+            plt.close(fig)
+
+    def test_price_cache_avoids_reloading_networks(self):
+        table = sample().query("variant == '2025' and weather_year == '2013-2014'")
+        values = dict(electricity=1., district_heat=2., electricity_hours_replaced=0,
+                      district_heat_hours_replaced=0)
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(plot.pypsa, "Network") as network, \
+             patch.object(plot, "average_prices", return_value=values):
+            csv = Path(tmp) / "prices.csv"
+            first = plot.collect_prices(table, "DK0 0AC", csv)
+            self.assertEqual(network.call_count, 3)  # once per network, not per window
+            second = plot.collect_prices(table, "DK0 0AC", csv)
+            self.assertEqual(network.call_count, 3)
+            pd.testing.assert_frame_equal(first, second)
+
     def test_fractional_labels_do_not_round_to_zero_or_duplicate_ticks(self):
         self.assertEqual(plot.value_label(.0004), "0.0004")
         self.assertEqual(plot.value_label(1.2), "1.2")
         self.assertEqual(plot.value_label(1.), "1")
+
+    def test_bar_labels_have_no_decimals_unless_small(self):
+        for value, text in [(0, "0"), (1234.56, "1,235"), (300., "300"), (10.4, "10"), (9.96, "10"),
+                            (9.04, "9"), (1.25, "1.2"), (.998, "1"), (.126, "0.13"), (.5, "0.5"),
+                            (.0004, "<0.01")]:
+            self.assertEqual(plot.bar_label(value), text)
+        for value, text in [(0, "0"), (35.2, "+35"), (2.34, "+2.3"), (-20., "-20"), (-.05, "-0.05")]:
+            self.assertEqual(plot.bar_label(value, signed=True), text)
 
     def test_selection_does_not_mutate_shared_config(self):
         cfg = config()
@@ -61,7 +120,9 @@ class ReferenceDurationTests(unittest.TestCase):
                 table = table[table.case.isin([plot.BASE, case])].copy()
                 table.loc[table.case.eq(case) & table.duration_hours.eq(24), "peak_MW"] = 0.
                 fig = plot.plot_reference(table, "electricity", [plot.BASE, case], [24, 168, 720],
-                                          {}, "Original small header", (2000., 17e6, 8760., plot.WEATHER),
+                                          {}, "Original small header",
+                                          (2000., 17e6, 8760., plot.WEATHER) if is_fuel else
+                                          (1000., 17e6, 8760., 2000., plot.WEATHER),  # firm, ..., peak demand
                                           fuel_campaign=is_fuel)
                 self.assertEqual(fig._suptitle.get_fontsize(), 10.5)
                 self.assertTrue(all(ax.get_yscale() == "linear" for ax in fig.axes))
@@ -105,7 +166,8 @@ class ReferenceDurationTests(unittest.TestCase):
                     self.assertEqual(set(table.variant), {"2025"})
                     self.assertEqual(set(table.weather_year), {"2013-2014"})
                     self.assertEqual(path.parent.name, "reference_duration")
-                    ref = (2000., 17e6, 8760., plot.WEATHER)
+                    ref = ((2000., 17e6, 8760., plot.WEATHER) if is_fuel else
+                           (1000., 17e6, 8760., 2000., plot.WEATHER))
                     return ({("2025", k): ref for k in plot.fuel.KINDS} if is_fuel else {"2025": ref})
 
                 def render(table, kind, cases, durations, *args, **kwargs):
@@ -119,6 +181,7 @@ class ReferenceDurationTests(unittest.TestCase):
                 with patch.object(plot, "load_config", return_value={"disruption": cfg}), \
                      patch.object(module, "collect", side_effect=collect), \
                      patch.object(module, "references", side_effect=references), \
+                     patch.object(plot, "collect_prices", side_effect=fake_prices), \
                      patch.object(plot, "plot_reference", side_effect=render):
                     plot.main()
                 directory = shared.parent / "reference_duration"

@@ -16,7 +16,7 @@ cuts, the gas cuts, the biomass cuts (-33/-66/-100 %).
             district heat: the load-shedding generator on the urban central heat bus
             (rural and urban decentral heat are left out: they shed anyway by
             construction of the household heat model)
-  right   = electricity: % of DK2 firm capacity (as plot_duration_boxes.py);
+  right   = electricity: % of DK2 peak total electricity demand (as plot_duration_boxes.py);
             district heat: % of DK2 peak district heat demand; both read from the
             variant's no-disruption network of the reference weather year
 Hours at or below plotting.shed_noise_mw are not shedding (same rule as the other
@@ -52,13 +52,13 @@ from scripts.disruption_plot_helpers import (  # noqa: E402
     BASE, event_cells, load_config, ordered_years,
 )
 from scripts.plot_duration_boxes import box_plot  # noqa: E402
-from scripts.plot_duration_spread import firm_capacity  # noqa: E402
+from scripts.outage_helpers import missing_demand, region_balance  # noqa: E402
 from scripts.plot_fuel_duration_spread import KINDS, heat_demand  # noqa: E402
 
 CONFIGS = ["config/config.disruption_common.yaml", "config/config.fuel_disruption.yaml"]
 RUN_COLS = ["weather_year", "case", "duration_hours", "path", "network_mtime"]
 HOURLY_COLS = ["path", "network_mtime", "kind", "snapshot", "shed_MW"]
-REF_COLS = ["path", "network_mtime", "firm_MW", "heat_peak_MW"]
+REF_COLS = ["path", "network_mtime", "power_peak_MW", "heat_peak_MW"]
 
 
 def hourly_shedding(n, region, noise):
@@ -113,8 +113,8 @@ def collect(cfg, variant, region, noise, runs_csv, hourly_csv):
     return runs, hourly[HOURLY_COLS]
 
 
-def references(runs, reference, region, cache_csv):
-    """-> (firm electricity capacity MW, peak district heat demand MW) from the variant's
+def references(runs, reference, region, noise, cache_csv):
+    """-> (peak total electricity demand MW, peak district heat demand MW) from the variant's
     no-disruption network of the reference weather year (any solved year if missing)."""
     base = runs[runs.case == BASE]
     if base.empty:
@@ -124,13 +124,15 @@ def references(runs, reference, region, cache_csv):
     key = (r.path, int(r.network_mtime))
     if cache_csv.exists():
         old = pd.read_csv(cache_csv, dtype={"network_mtime": "int64"})
+        old = old.reindex(columns=REF_COLS).dropna()   # an older cache: read again
         hit = old[(old.path == key[0]) & (old.network_mtime == key[1])]
         if len(hit):
-            return float(hit.firm_MW.iloc[0]), float(hit.heat_peak_MW.iloc[0])
+            return float(hit.power_peak_MW.iloc[0]), float(hit.heat_peak_MW.iloc[0])
     print(f"reference values from {r.path}")
     n = pypsa.Network(r.path)
     heat = heat_demand(n, region)
-    vals = (firm_capacity(n, region), float(heat.max()) if len(heat) else 0.0)
+    power = missing_demand(region_balance(n, region, "power", noise)).demand_MW
+    vals = (float(power.max()), float(heat.max()) if len(heat) else 0.0)
     pd.DataFrame([dict(zip(REF_COLS, key + vals))]).to_csv(cache_csv, index=False)
     return vals
 
@@ -188,7 +190,7 @@ def main(*config_paths):
               for i, f in enumerate(fuels)]
     focus = [c for c in stems if c.endswith(f"_{focus_pct}pct")]
     durations = sorted(int(h) for h in runs.duration_hours.unique())
-    firm, heat_peak = references(runs, years[0], region, Path(f"{stem}_references.csv"))
+    power_peak, heat_peak = references(runs, years[0], region, noise, Path(f"{stem}_references.csv"))
     figures = [(panels, "")] + ([([[BASE] + focus], f"_{focus_pct}pct")] if focus else [])
     for kind, (_, _, title_kind, what) in KINDS.items():
         h = hourly[hourly.kind == kind]
@@ -196,7 +198,7 @@ def main(*config_paths):
                  f"fuel-cut duration and weather year: {variant}")
         for parts, suffix in figures:
             fig = box_plot(runs, h, years, [BASE] + stems, durations, labels, title,
-                           panels=parts, firm=firm if kind == "electricity" else None,
+                           panels=parts, peak=power_peak if kind == "electricity" else None,
                            label=label)
             relabel(fig, len(parts), kind, label)
             if kind == "district_heat" and heat_peak:

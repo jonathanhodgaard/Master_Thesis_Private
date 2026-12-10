@@ -39,8 +39,10 @@ def test_2025_reference_weather_all_fuel_cases(tmp_path, monkeypatch, module):
     monkeypatch.setattr(module, "shedding_price_threshold", lambda n: (300., "Gas turbines"))
     if module is profit:
         def economics(n, region, window, scarcity):
+            assert window == (index[0], index[-1] + pd.Timedelta(hours=1))  # whole year
             value = 100000 if n.path.stem == module.BASE else 110000
-            return pd.DataFrame(dict(profit=[value], capacity_MW=[100.]), index=["Gas turbines"]), 0, 0
+            return pd.DataFrame(dict(profit=[value], capacity_MW=[100.], capex=[250000.]),
+                                index=["Gas turbines"]), 0, 0
         monkeypatch.setattr(module, "economics", economics)
     else:
         monkeypatch.setattr(module, "build_colors", lambda n: {})
@@ -71,7 +73,8 @@ def test_2025_reference_weather_all_fuel_cases(tmp_path, monkeypatch, module):
         assert set(results.case) == {module.BASE, *full_cuts}
     if module is profit:
         assert results.delta_keur_per_MW.eq(.1).all()
-        assert results.delta_pct.eq(10).all()
+        assert results.base_net_keur_per_MW.eq(-1.5).all()  # after 2.5 k€/MW of capex
+        assert results.net_keur_per_MW.eq(-1.4).all()
         assert len(list(directory.glob("*.png"))) == 2
     else:
         assert set(results.bus) == {"AC", "LV"}

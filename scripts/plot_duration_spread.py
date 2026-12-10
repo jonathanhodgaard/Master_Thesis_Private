@@ -20,9 +20,9 @@ shorter one (different window); the plot shows that as it is.
 
 Right-hand axes (last column) show the same values relative to one fixed number per
 variant, read from its no-outage network of the reference weather year:
-  peak             % of DK2 firm capacity: rated output of thermal plants and CHPs, hydro,
-                   hydrogen and batteries (no wind, solar, interconnectors or V2G); the
-                   firm groups of plot_spare_capacity.py
+  peak             % of DK2 peak total electricity demand: the highest hour of the year,
+                   everything used in DK2 (fixed demand, heat pumps and resistive heaters, EV
+                   charging net of V2G, hydrogen, grid losses), no exports or battery charging
   energy           % of DK2 annual electricity demand (reference year, no outage)
   hours            % of the year
 A second figure per variant shows only the reference and plotting.duration_spread.
@@ -61,7 +61,7 @@ from scripts.plot_spare_capacity import FIRM_ORDER, NOT_PRODUCERS, group  # noqa
 
 FIRM_GROUPS = FIRM_ORDER + ["Battery"]   # V2G left out: depends on driving and plug-in
 DEFAULT_FOCUS = "se_de_dk1"              # second figure: reference + this case only
-REF_COLUMNS = ["path", "network_mtime", "firm_MW", "demand_MWh", "year_hours"]
+REF_COLUMNS = ["path", "network_mtime", "firm_MW", "demand_MWh", "year_hours", "peak_demand_MW"]
 PANELS = [("peak_MW", "peak load shedding\n(MW)"),
           ("ens_GWh", "energy not served\n(GWh, symlog)"),
           ("shedding_hours", "hours with\nload shedding (symlog)")]
@@ -133,13 +133,15 @@ def firm_capacity(n, region):
 
 
 def references(t, reference, region, noise, cache_csv):
-    """-> {variant: (firm MW, annual electricity demand MWh, hours in the year)} from each
+    """-> {variant: (firm MW, annual electricity demand MWh, hours in the year, peak total
+    electricity demand MW, weather year)} from each
     variant's no-outage network of the reference weather year (any solved year if that one
     is missing): the 100 % of the secondary y-axes. Cached like the metrics."""
     cache = {}
     if cache_csv.exists():
         old = pd.read_csv(cache_csv, dtype={"network_mtime": "int64"})
-        cache = {(r.path, r.network_mtime): r for r in old.itertuples()}
+        if set(REF_COLUMNS) <= set(old.columns):   # else an older cache: read again
+            cache = {(r.path, r.network_mtime): r for r in old.itertuples()}
     out, rows = {}, []
     for variant, g in t[t.case == BASE].groupby("variant", sort=False):
         pick = g[g.weather_year == reference]
@@ -147,13 +149,14 @@ def references(t, reference, region, noise, cache_csv):
         key = (r.path, int(r.network_mtime))
         if key in cache:
             c = cache[key]
-            vals = (c.firm_MW, c.demand_MWh, c.year_hours)
+            vals = (c.firm_MW, c.demand_MWh, c.year_hours, c.peak_demand_MW)
         else:
             print(f"reference values from {r.path}")
             n = pypsa.Network(r.path)
             demand = missing_demand(region_balance(n, region, "power", noise)).demand_MW
             w = n.snapshot_weightings.generators.reindex(demand.index).fillna(1.0)
-            vals = (firm_capacity(n, region), float((demand * w).sum()), float(w.sum()))
+            vals = (firm_capacity(n, region), float((demand * w).sum()), float(w.sum()),
+                    float(demand.max()))
         out[variant] = vals + (r.weather_year,)
         rows.append(dict(zip(REF_COLUMNS, key + vals)))
     pd.DataFrame(rows, columns=REF_COLUMNS).to_csv(cache_csv, index=False)
@@ -171,12 +174,13 @@ def pct_label(v, _=None):
 
 
 def add_share_axes(axes, ref, label, log=True):
-    """Right-hand % axis on the last column of each row. ref = (firm MW, demand MWh, year
-    hours, weather year). A twin axis with the same scale times a constant (also symlog:
+    """Right-hand % axis on the last column of each row. ref = references(): (firm MW,
+    demand MWh, year hours, peak demand MW, weather year). A twin axis with the same scale times a constant (also symlog:
     the linear threshold is scaled too), so its ticks sit exactly on the left values."""
-    firm, demand, year_h, year = ref
-    factors = {"peak_MW": (100 / firm if firm > 0 else None,
-                           f"% of {label} firm capacity\n(100 % = {firm:,.0f} MW)"),
+    _, demand, year_h, peak, year = ref
+    factors = {"peak_MW": (100 / peak if peak > 0 else None,
+                           f"% of {label} peak total\nelectricity demand\n"
+                           f"(100 % = {peak:,.0f} MW, {year})"),
                "ens_GWh": (100 / (demand / 1e3) if demand > 0 else None,
                            f"% of {label} annual electricity demand\n"
                            f"(100 % = {demand / 1e6:,.1f} TWh, {year})"),

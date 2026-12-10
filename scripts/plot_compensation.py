@@ -20,8 +20,8 @@ no-outage run over the SAME event hours:
                 heating that is turned down. Heat demand is fixed, so up = down.
   power_shift   electricity output, GROSS imports and exports per cable, net storage
                 discharge and own-use changes in GWh. Positive = increased flow/use;
-                negative = decreased. Own use and exports are hatched: a negative
-                power-to-heat change frees electricity, a negative export keeps it in DK2.
+                negative = decreased. Own use and exports are hatched: a negative heat
+                pump change frees electricity, a negative export keeps it in DK2.
                 A cut cable DK2 exported on shows as "Export: <cable>" turned down (net
                 flows would show it as more import). Each column notes the net import of
                 its cut cables, no outage -> case. Includes the cut cables and cases with
@@ -60,7 +60,7 @@ from scripts.disruption_plot_helpers import (  # noqa: E402
     BASE, CONFIGS, case_label, duration_label, event_cells, load_config, ordered_years,
 )
 from scripts.outage_helpers import (  # noqa: E402
-    INTERCONNECTOR_NAMES, NON_SOURCE_GROUPS, SUPPLY_ORDER, USE_ORDER, build_colors,
+    ELECTRIC_HEAT, INTERCONNECTOR_NAMES, NON_SOURCE_GROUPS, SUPPLY_ORDER, USE_ORDER, build_colors,
     interconnector_groups, region_balance,
 )
 
@@ -84,7 +84,12 @@ OTHER = "Other (each < 1 %)"
 ARROW = {"up": "↑", "down": "↓", "": ""}
 
 
-HEAT_ELECTRIC = ("Heat pumps", "Resistive heaters")   # electricity -> heat (power-to-heat)
+HEAT_ELECTRIC = ELECTRIC_HEAT   # electricity -> heat
+
+
+def is_own_use(group):
+    """On the POWER buses: a group that only uses electricity (hatched in the figures)."""
+    return group in ELECTRIC_HEAT or (group in USE_ORDER and group not in SUPPLY_ORDER)
 
 
 HEAT_DEMAND = "Heat demand"
@@ -201,7 +206,7 @@ def compensation(energy, year, case, base_case):
     for g in supply.index.union(use.index):
         ds, du = float(supply.get(g, 0.0)), float(use.get(g, 0.0))
         comp[g] = ds - du
-        use_group = g in USE_ORDER and g not in SUPPLY_ORDER
+        use_group = is_own_use(g)
         # direction of the group's main flow: its use for a use group, else the larger
         # of the production and use change
         main = du if use_group or abs(du) > abs(ds) else ds
@@ -221,15 +226,16 @@ def compensation(energy, year, case, base_case):
     return {"lost": lost, "comp": comp, "direction": direction, "style": style}
 
 
-def comp_order(names):
+def comp_order(names, own_use=()):
     # from 0 outwards: other links, production groups (supply order), storage,
-    # use groups (use order), other, load shedding last
+    # use groups (use order), other, load shedding last. own_use: names to rank as uses
+    # (heat pumps and resistive heaters are sources in a heat figure, uses in a power one)
     def rank(name):
         if name.startswith("Import: "):
             return (0, 0, name)
         if name == SHED:
             return (6, 0, name)
-        if name in SUPPLY_ORDER:
+        if name in SUPPLY_ORDER and name not in own_use:
             return (1, SUPPLY_ORDER.index(name), name)
         if name == "Storage":
             return (2, 0, name)
@@ -247,7 +253,7 @@ def comp_plot(results, cases, labels, solved, span, min_gwh=COMP_MIN_GWH, min_sh
     event window `span` (label text):
     100 % = that lost import, split into what covers it (above 0) and what makes it
     larger (below 0). The arrow in a block is what really happened to the technology
-    (turned up / down): e.g. Power-to-heat with a down arrow above 0 = electric heating
+    (turned up / down): e.g. Heat pumps with a down arrow above 0 = heat pumps
     turned down, which frees electricity. Contributions below min_share % in every column
     are merged; load shedding is always kept. Cases with a small or no lost import
     (DK2 exported on the cut cables) get a note instead of a column."""
@@ -265,7 +271,8 @@ def comp_plot(results, cases, labels, solved, span, min_gwh=COMP_MIN_GWH, min_sh
                                pd.Series({OTHER: small.sum()})
                                if len(small) and abs(small.sum()) >= 0.05
                                else pd.Series(dtype=float)])
-    order = comp_order({n for s in merged.values() for n in s.index})
+    order = comp_order({n for s in merged.values() for n in s.index},
+                       {n for n, st in style.items() if st[1]})
 
     pos = x_positions(cases)
     fig, ax = plt.subplots(figsize=(12.5, 6.2), constrained_layout=True)
@@ -371,7 +378,7 @@ def power_shift(energy, year, case, base_case):
     supply, use = part("supply"), part("use")
     out, style = {}, {}
     for group in supply.index.union(use.index):
-        own_use = group in USE_ORDER and group not in SUPPLY_ORDER
+        own_use = is_own_use(group)
         change = float(supply.get(group, 0) - use.get(group, 0))
         out[group] = -change if own_use else change
         style[group] = ("#dd2e23", False) if group == SHED else (color(group), own_use)
@@ -466,7 +473,7 @@ def heat_plot(results, cases, labels, solved, span, min_frac=0.01, min_inside=0.
     """One column per outage case: change of heat production per source (GWh, case minus
     same-year no-outage case, over the event window `span`), natural signs (above 0
     turned up, below 0 turned down). Heat demand is fixed, so up and down balance.
-    Hatched = electric heat (heat pumps, resistive heaters), i.e. the power-to-heat the
+    Hatched = electric heat (heat pumps, resistive heaters), i.e. the electricity use the
     compensation plot shows turned down. Sources below min_frac of the largest column are
     merged."""
     res = {c: r for c, r in results.items() if r}
@@ -553,7 +560,7 @@ def heat_plot(results, cases, labels, solved, span, min_frac=0.01, min_inside=0.
               frameon=False, fontsize=8.5, title_fontsize=8,
               title="all heat in DK2 (district heating + households)\n"
                     "heat demand is fixed: up = down\n"
-                    "cross-hatched = electric heat (power-to-heat)")
+                    "cross-hatched = heat made from electricity")
     return fig
 
 
@@ -588,8 +595,10 @@ def collect(cfg, variant, region, noise, cache_csv):
     cache = (pd.read_csv(cache_csv, dtype={"network_mtime": "int64", "color": str},
                          keep_default_na=False, na_values={"GWh": [""]})
              if cache_csv.exists() else pd.DataFrame(columns=ENERGY_COLS))
-    if not cache.empty and not cache.kind.isin(["import", "export"]).any():
-        print(f"{cache_csv.name} has no gross cable flows (older cache): rebuilding it")
+    if not cache.empty and (not cache.kind.isin(["import", "export"]).any()
+                            or cache.group.eq("Power-to-heat").any()):
+        print(f"{cache_csv.name} is an older cache (no gross cable flows, or heat pumps and "
+              "resistive heaters merged): rebuilding it")
         cache = pd.DataFrame(columns=ENERGY_COLS)
     requests = {}   # path -> {"key", "outages", "uses": [(year, hours, case, start, end)]}
     for cell in event_cells(cfg):

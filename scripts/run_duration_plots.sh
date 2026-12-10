@@ -36,10 +36,10 @@
 #   spare        plot_spare_capacity.py       ALL variants, all 3 cables out for 90 days, per year
 #   setter       plot_price_setter.py         2025, 30/90 days, per year: price-setter on DK2's
 #                                             AC and LV bus (8 cases); + no outage vs all 3 out
-#   profit       plot_generator_profit.py     2025, 30/90 days, per year: change in profit per
+#   profit       plot_generator_profit.py     2025, 30/90 days, per year: whole-year profit after capex per
 #                                             MW per technology and case (heatmap)
 #   fuelprofit   plot_generator_profit.py    fuel campaign, 2025, reference weather,
-#                                             30/90 days: change in profit per MW
+#                                             30/90 days: whole-year profit after capex per MW
 #   fuelsetter   plot_price_setter.py        fuel campaign, 2025, reference weather,
 #                                             30/90 days: AC/LV price setters, all fuel cases;
 #                                             + whole-year baseline vs each 100% fuel cut

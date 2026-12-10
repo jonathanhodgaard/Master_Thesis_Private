@@ -648,7 +648,7 @@ def compensation(energy, year, case, base_case):
     for g in supply.index.union(use.index):
         ds, du = float(supply.get(g, 0.0)), float(use.get(g, 0.0))
         comp[g] = ds - du
-        use_group = g in USE_ORDER and g not in SUPPLY_ORDER
+        use_group = g in HEAT_ELECTRIC or (g in USE_ORDER and g not in SUPPLY_ORDER)
         # direction of the group's main flow: its use for a use group, else the larger
         # of the production and use change
         main = du if use_group or abs(du) > abs(ds) else ds

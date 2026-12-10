@@ -25,7 +25,9 @@ Figures (variant plotting.price_setter.variant, default disruption.default_varia
 Each panel: the hourly price of that bus over the event window (baseline: the same hours,
 no outage; focus figure: the whole year), sorted from the highest to the lowest hour; every hour is a dot coloured by its
 price-setter, on a linear axis. The bar under each panel shows the share of ALL those hours
-per price-setter. Hours at a load-shedding price are left off the curve (counted in the
+per price-setter. Every disruption panel also has the no-outage price curve of the same
+weather year and hours as a grey line, sorted on its own: the same x is the same rank, not
+the same hour. Hours at a load-shedding price are left off the curve (counted in the
 bar, and their number is written in the panel): a price at or above
 disruption_plot_helpers.shedding_price_threshold, i.e. 1.1 x the short-run cost of the most
 expensive power plant in the whole model (scales with the CO2 price: ~290 €/MWh in 2025,
@@ -125,7 +127,8 @@ STORE_GROUPS = {"Battery", "EV discharging (V2G)"}
 # hour, own tank of minutes -> their heaters cannot respond to the electricity price
 HOUSEHOLD_HEAT = {"rural heat", "urban decentral heat", "residential rural heat",
                   "residential urban decentral heat"}
-FLEX_GROUPS = {"Power-to-heat", "EV charging"}
+FLEX_GROUPS = {"Heat pumps", "Resistive heaters", "EV charging"}
+REFERENCE_COLOR = "#9a9a9a"   # the no-outage curve in the disruption panels
 PRICE_TOL = 1.0   # €/MWh (or 1 % of the price, whichever is larger) for the price match
 FIXED_COLORS = {SHED: "#dd2e23", CURT: "#9ecae1", STORE: "#7f7f7f", FLEX: "#000080",
                 UNCLEAR: "#d9d9d9"}
@@ -364,9 +367,11 @@ def setter_order(names):
 
 
 def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols,
-                bar_label="share of the event hours (%)"):
+                bar_label="share of the event hours (%)", references=None, reference_label=""):
     """cells: {case: DataFrame(price, setter)}. A duration-curve panel per case, with a bar
-    of the share of hours per price-setter underneath."""
+    of the share of hours per price-setter underneath. references: {case: the no-outage
+    DataFrame to draw in that panel as a grey curve}, named reference_label in the legend."""
+    references = {c: d for c, d in (references or {}).items() if c in cells and len(d)}
     nrows = int(np.ceil(len(cases) / ncols))
     fig = plt.figure(figsize=(4.2 * ncols, 3.9 * nrows), constrained_layout=True)
     gs = fig.add_gridspec(2 * nrows, ncols, height_ratios=[1, 0.1] * nrows)
@@ -404,6 +409,12 @@ def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols,
         # hours at load-shedding prices stay in the bar but not on the (linear) curve
         threshold = float(d["threshold"].iat[0]) if "threshold" in d and len(d) else np.inf
         hidden = d.price >= threshold
+        if case in references:   # grey line behind the dots; shedding prices left off as well
+            ref = references[case]
+            curve = ref.price.sort_values(ascending=False).reset_index(drop=True)
+            limit = float(ref["threshold"].iat[0]) if "threshold" in ref else np.inf
+            ax.plot(curve.index, curve.where(curve < limit), color=REFERENCE_COLOR, lw=1.5,
+                    zorder=2)
         for s in present:
             sub = d[(d.setter == s) & ~hidden]
             if not sub.empty:
@@ -432,11 +443,15 @@ def plot_panels(cells, cases, labels, colors, title, ylabel, xlabel, ncols,
                          color="white" if s != CURT else "#333333")
             left += w
         bar.set_ylim(-0.5, 0.5)
-    low = min([0.0] + [float(d.price.min()) for d in cells.values() if len(d)])
+    low = min([0.0] + [float(d.price.min()) for d in [*cells.values(), *references.values()]
+                       if len(d)])
     first.set_ylim(bottom=low)
     fig.suptitle(title, fontsize=10)
     handles = [plt.Line2D([], [], marker="o", ls="", ms=6, color=colors.get(s, "#9e9e9e"),
                           label=s) for s in present]
+    if references:
+        handles.append(plt.Line2D([], [], color=REFERENCE_COLOR, lw=1.5,
+                                  label=f"{reference_label} (price curve)"))
     fig.legend(handles=handles, loc="outside lower center", ncol=min(len(handles), 6),
                frameon=False, fontsize=8.5, title="price set by", title_fontsize=9)
     return fig
@@ -469,6 +484,7 @@ def main(*config_paths, variant=None, reference_year=False):
 
     hourly, colors = [], dict(FIXED_COLORS)
     by_year = {side: {case: {} for case in focus_cases} for side in SIDES}
+    base_by_year = {side: {} for side in SIDES}   # no outage, same event hours
     year_titles = {}
     for cell in event_cells(cfg):
         if cell["variant"] != variant or cell["hours"] not in durations:
@@ -513,7 +529,10 @@ def main(*config_paths, variant=None, reference_year=False):
         for side, bus_name in SIDES.items():
             ylabel = f"price {label} {side} (€/MWh)"
             title = f"Price-setter on the {label} {bus_name} – {cell['variant']}, weather {cell['year']}: {period}"
-            fig = plot_panels(cells[side], cases, labels, colors, title, ylabel, xlabel, ncols=4)
+            fig = plot_panels(cells[side], cases, labels, colors, title, ylabel, xlabel, ncols=4,
+                              references={c: cells[side][BASE] for c in cases
+                                          if c != BASE and BASE in cells[side]},
+                              reference_label=case_label(BASE, labels))
             save(fig, fig_dir / (stem.format(side=side) + ".png"))
             for focus_case in focus_cases:
                 if cell["hours"] != focus_hours or focus_case not in cases:
@@ -529,10 +548,15 @@ def main(*config_paths, variant=None, reference_year=False):
                                   f"{cell['end']:%d %b}")
                     fig = plot_panels(year_cells[side], [BASE, focus_case], labels, colors,
                                       year_title, ylabel, "hours of the year,\nhighest price first",
-                                      ncols=2, bar_label="share of the hours of the year (%)")
+                                      ncols=2, bar_label="share of the hours of the year (%)",
+                                      references={focus_case: year_cells[side][BASE]}
+                                      if BASE in year_cells[side] else None,
+                                      reference_label=case_label(BASE, labels))
                     save(fig, fig_dir / (stem.format(side=side) + f"_{focus_case}.png"))
                 if focus_case in cells[side]:
                     by_year[side][focus_case][cell["year"]] = cells[side][focus_case]
+                    if BASE in cells[side]:
+                        base_by_year[side][cell["year"]] = cells[side][BASE]
                     year_titles[cell["year"]] = (f"weather {cell['year']}\n"
                                                  f"{cell['start']:%d %b} – {cell['end']:%d %b}")
 
@@ -547,7 +571,9 @@ def main(*config_paths, variant=None, reference_year=False):
                      "every weather year (model calendar)")
             fig = plot_panels(by_year[side][focus_case], years, year_titles, colors, title,
                               f"price {label} {side} (€/MWh)",
-                              "event hours,\nhighest price first", ncols=len(years))
+                              "event hours,\nhighest price first", ncols=len(years),
+                              references=base_by_year[side],
+                              reference_label=case_label(BASE, labels) + ", same weather year")
             save(fig, fig_dir / (f"price_setter_{label}_{side}_{variant}_all_years_"
                                  f"{focus_hours}h_{focus_case}.png"))
 
