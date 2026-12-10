@@ -8,6 +8,7 @@ from unittest.mock import patch
 import matplotlib.pyplot as plt
 import pandas as pd
 
+from scripts import duration_prices
 from scripts import plot_reference_duration as plot
 
 
@@ -41,11 +42,11 @@ def sample():
 def fake_prices(table, region, cache_csv):
     """No outage: 50 EUR/MWh (1 d), 80 (30 d). Outage: +10 electricity, -20 heat."""
     rows = []
-    for r in table.drop_duplicates(plot.PRICE_KEY).itertuples():
+    for r in table.drop_duplicates(duration_prices.PRICE_KEY).itertuples():
         base, out = {24: 50., 720: 80.}[r.duration_hours], not r.path.endswith(plot.BASE)
         rows.append((r.path, r.network_mtime, str(r.event_start), str(r.event_end),
                      base + 10 * out, base - 20 * out, 0, 0))
-    return pd.DataFrame(rows, columns=plot.PRICE_COLS)
+    return pd.DataFrame(rows, columns=duration_prices.PRICE_COLS)
 
 
 class ReferenceDurationTests(unittest.TestCase):
@@ -79,8 +80,8 @@ class ReferenceDurationTests(unittest.TestCase):
         values = dict(electricity=1., district_heat=2., electricity_hours_replaced=0,
                       district_heat_hours_replaced=0)
         with tempfile.TemporaryDirectory() as tmp, \
-             patch.object(plot.pypsa, "Network") as network, \
-             patch.object(plot, "average_prices", return_value=values):
+             patch.object(duration_prices.pypsa, "Network") as network, \
+             patch.object(duration_prices, "average_prices", return_value=values):
             csv = Path(tmp) / "prices.csv"
             first = plot.collect_prices(table, "DK0 0AC", csv)
             self.assertEqual(network.call_count, 3)  # once per network, not per window
@@ -92,6 +93,66 @@ class ReferenceDurationTests(unittest.TestCase):
         self.assertEqual(plot.value_label(.0004), "0.0004")
         self.assertEqual(plot.value_label(1.2), "1.2")
         self.assertEqual(plot.value_label(1.), "1")
+
+    def test_price_cache_is_shared_and_kept(self):
+        table = sample().query("variant == '2025' and weather_year == '2013-2014'")
+        values = dict(electricity=1., district_heat=2., electricity_hours_replaced=0,
+                      district_heat_hours_replaced=0)
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(duration_prices.pypsa, "Network") as network, \
+             patch.object(duration_prices, "average_prices", return_value=values):
+            csv = Path(tmp) / "new_folder/prices.csv"
+            plot.collect_prices(table, "DK0 0AC", csv)
+            plot.collect_prices(table[table.case.eq("se")], "DK0 0AC", csv)  # a subset
+            self.assertEqual(len(pd.read_csv(csv)), 6)                       # drops nothing
+            plot.collect_prices(table.assign(network_mtime=2), "DK0 0AC", csv)  # files changed
+            self.assertEqual(network.call_count, 6)
+            self.assertEqual(set(pd.read_csv(csv).network_mtime), {2})
+
+    def test_price_change_is_paired_per_network_and_weather_year(self):
+        rows = []
+        for variant, year, base, out in [("2025", "a", 50., 60.), ("2025", "b", 80., 70.),
+                                         ("2035", "a", 20., 25.)]:
+            for case, price in [(plot.BASE, base), ("se", out)]:
+                rows.append(dict(variant=variant, weather_year=year, case=case, duration_hours=24,
+                                 path=f"{variant}{year}{case}", network_mtime=1, value=price,
+                                 event_start="2013-12-01", event_end="2013-12-02"))
+        table = pd.DataFrame(rows)
+        key = table[duration_prices.PRICE_KEY].copy()
+        for c in ("event_start", "event_end"):
+            key[c] = key[c].map(lambda t: str(pd.Timestamp(t)))
+        prices = key.assign(electricity=table.value, district_heat=0., electricity_hours_replaced=0,
+                            district_heat_hours_replaced=0)
+        out = plot.add_prices(table, prices)
+        self.assertEqual(out[out.case.eq("se")].price_change.tolist(), [10., -10., 5.])
+
+    def test_price_panel_in_spread_plots(self):
+        rows = []
+        for year, change in [("2013-2014", 10.), ("1965-1966", -30.)]:
+            for case in [plot.BASE, "se", "oil_100pct"]:
+                for hours in [24, 720]:
+                    price = 60. + (year == "1965-1966") * 20 + (case != plot.BASE) * change
+                    rows.append(dict(weather_year=year, case=case, duration_hours=hours, peak_MW=5.,
+                                     ens_MWh=100., shedding_hours=2, price=price,
+                                     price_change=(case != plot.BASE) * change))
+        table, years = pd.DataFrame(rows), ["2013-2014", "1965-1966"]
+        for log in [True, False]:
+            figs = [plot.interconnector.plot_variant(table, years, [plot.BASE, "se"], [24, 720], {},
+                                                     "t", share_ref=(1., 1e6, 8760., 10., "y"), log=log)]
+            figs += [plot.fuel.plot_kind(table, kind, years, [plot.BASE, "oil_100pct"], [24, 720], {},
+                                         "t", share_ref=(10., 1e6, 8760., "y"), log=log)
+                     for kind in plot.fuel.KINDS]
+            for fig in figs:
+                self.assertEqual(len(fig.axes), 11)   # 4 rows x 2 columns + three percent axes
+                base, case = fig.axes[6:8]
+                self.assertEqual(case.get_yscale(), "linear")
+                self.assertLess(case.get_ylim()[0], -30)
+                self.assertGreater(case.get_ylim()[1], 10)
+                self.assertEqual(len(base.collections), 0)
+                self.assertIn("30 d: 60–80", base.texts[0].get_text())
+                self.assertEqual([t.get_text() for t in case.get_xticklabels()], ["1 d", "30 d"])
+                fig.canvas.draw()
+                plt.close(fig)
 
     def test_bar_labels_have_no_decimals_unless_small(self):
         for value, text in [(0, "0"), (1234.56, "1,235"), (300., "300"), (10.4, "10"), (9.96, "10"),

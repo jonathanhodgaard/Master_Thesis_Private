@@ -17,7 +17,8 @@
 #                                             electricity AND urban-central heat: grey/red
 #                                             peak MW, ENS, hours, event-mean price; + focus row
 #                                             (PNG and SVG, no titles)
-#   spread       plot_duration_spread.py      per variant, all weather years; + reference vs all 3 out
+#   spread       plot_duration_spread.py      per variant, all weather years; + reference vs all 3 out;
+#                                             price panel: the first run loads every network
 #   refspread    plot_reference_duration.py   2025, 2013-2014 only, all interconnector cases/durations;
 #                                             linear axes, grey zero-to-value bars, right-hand %
 #   fuelrefspread plot_reference_duration.py  same for every fuel cut; electricity + district heat

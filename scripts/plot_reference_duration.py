@@ -9,7 +9,7 @@ multi-weather spread plots/caches are preserved.
 
 Bottom panel: change in the average DK2 electricity price (fuel heat figure: urban
 central heat price) in EUR/MWh, over the OUTAGE HOURS of that duration only, against the
-no-outage run in the SAME hours; the % of that no-outage price is written at each dot.
+no-outage run in the SAME hours (duration_prices.py); the % of that no-outage price is written at each dot.
 The no-outage column lists the no-outage price per duration. Load-shedding prices are
 replaced as in plot_generator_profit.py (normal_prices there): electricity by the cost of
 the most expensive DK2 plant running, heat by the median normal price.
@@ -20,7 +20,6 @@ the most expensive DK2 plant running, heat by the median normal price.
 Output: <output_root>/<campaign>/plots/reference_duration/ (PNG, SVG, CSV).
 """
 from copy import deepcopy
-import gc
 from pathlib import Path
 import shutil
 import sys
@@ -29,96 +28,21 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
-import pypsa
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.disruption_plot_helpers import (
-    BASE, CONFIGS, case_label, load_config, shedding_price_threshold,
+    BASE, CONFIGS, case_label, load_config,
 )
 from scripts.disruption_scenarios import scenario_definitions
 from scripts import plot_duration_spread as interconnector
 from scripts import plot_fuel_duration_spread as fuel
-from scripts.plot_generator_profit import normal_prices
+from scripts.duration_prices import (
+    PRICE, add_prices, collect_prices, panel_label, price_limits, write_base_prices,
+)
 
 VARIANT = "2025"
 WEATHER = "2013-2014"
 PANELS = ["peak_MW", "ens_GWh", "shedding_hours"]
-PRICE = "price_change"   # bottom panel, drawn when the table has price columns
-PRICE_NAMES = {"electricity": "electricity price", "district_heat": "urban central heat price"}
-PRICE_KEY = ["path", "network_mtime", "event_start", "event_end"]
-PRICE_COLS = PRICE_KEY + ["electricity", "district_heat", "electricity_hours_replaced",
-                          "district_heat_hours_replaced"]
-
-
-def average_prices(n, region, start, end):
-    """-> average electricity and urban central heat price (EUR/MWh) of the region over
-    [start, end), load-shedding prices replaced, and the number of replaced hours."""
-    scarcity, _ = shedding_price_threshold(n)
-    prices, scarce, replaced, _ = normal_prices(n, region, (start, end), scarcity)
-    w = n.snapshot_weightings.generators.reindex(prices.index).fillna(1.0)
-    heat = n.buses.index[(n.buses.location == region)
-                         & n.buses.carrier.eq("urban central heat")]
-    heat = [b for b in heat if b in prices]
-
-    def mean(series):
-        return float((series * w).sum() / w.sum()) if len(w) else float("nan")
-
-    return {"electricity": mean(prices[region]),
-            "district_heat": mean(prices[heat].mean(axis=1)) if heat else float("nan"),
-            "electricity_hours_replaced": int(scarce.sum()),
-            "district_heat_hours_replaced": int(replaced[heat].any(axis=1).sum())}
-
-
-def collect_prices(table, region, cache_csv):
-    """-> one row per (network, event window) of the table, columns PRICE_COLS. A network
-    is only loaded when it is new or its file changed."""
-    wanted = table[PRICE_KEY].drop_duplicates().copy()
-    for c in ("event_start", "event_end"):
-        wanted[c] = wanted[c].map(lambda t: str(pd.Timestamp(t)))
-    cache = {}
-    if cache_csv.exists():
-        old = pd.read_csv(cache_csv, dtype={"network_mtime": "int64"})
-        if set(PRICE_COLS) <= set(old.columns):
-            cache = {tuple(r[:len(PRICE_KEY)]): r
-                     for r in old[PRICE_COLS].itertuples(index=False, name=None)}
-    rows = []
-    for path, windows in wanted.groupby("path", sort=False):
-        n = None
-        for key in windows.itertuples(index=False, name=None):
-            if key in cache:
-                rows.append(cache[key])
-                continue
-            if n is None:
-                print(f"prices from {path}")
-                n = pypsa.Network(path)
-            values = average_prices(n, region, pd.Timestamp(key[2]), pd.Timestamp(key[3]))
-            rows.append(key + tuple(values[c] for c in PRICE_COLS[len(PRICE_KEY):]))
-        del n
-        gc.collect()
-    out = pd.DataFrame(rows, columns=PRICE_COLS)
-    out.to_csv(cache_csv, index=False)
-    return out
-
-
-def add_prices(table, prices):
-    """-> table plus, per row (its own kind; electricity when there is no kind column):
-    price, base_price (no outage, same hours), price_change (EUR/MWh), price_change_pct."""
-    out = table.copy()
-    for c in ("event_start", "event_end"):
-        out[c] = out[c].map(lambda t: str(pd.Timestamp(t)))
-    found = prices.set_index(PRICE_KEY)
-    kinds = out.kind if "kind" in out else pd.Series("electricity", index=out.index)
-    keys = list(out[PRICE_KEY].itertuples(index=False, name=None))
-    out["price"] = [found.at[k, kind] for k, kind in zip(keys, kinds)]
-    out["price_hours_replaced"] = [found.at[k, f"{kind}_hours_replaced"]
-                                   for k, kind in zip(keys, kinds)]
-    base = {(kind, h): p for kind, h, p, case in
-            zip(kinds, out.duration_hours, out.price, out.case) if case == BASE}
-    out["base_price"] = [base.get((kind, h), float("nan"))
-                         for kind, h in zip(kinds, out.duration_hours)]
-    out[PRICE] = out.price - out.base_price
-    out["price_change_pct"] = (100 * out[PRICE] / out.base_price).where(out.base_price > 0)
-    return out
 
 
 def value_label(value, _=None):
@@ -171,7 +95,7 @@ def plot_reference(table, kind, cases, durations, labels, title, share_ref, labe
     axes = grid[:, [j for j, slot in enumerate(slots) if slot is not None]]
     event = "fuel cut" if fuel_campaign else "outage"
     ylabels = {**fuel.panel_labels(kind, log=False),
-               PRICE: f"change in average\n{PRICE_NAMES[kind]}\nduring the {event} (€/MWh)"}
+               PRICE: panel_label(kind, event)}
     has_missing = False
     for j, case in enumerate(cases):
         sub = data.loc[data.case.eq(case)]
@@ -191,12 +115,8 @@ def plot_reference(table, kind, cases, durations, labels, title, share_ref, labe
             ax = axes[i, j]
             if metric == PRICE:
                 ax.axhline(0, color="#1a1a1a", lw=.8, zorder=2)
-                if case == BASE:   # the price each change is measured from
-                    lines = [f"{interconnector.short_label(r.duration_hours)}: {r.price:,.0f}"
-                             for r in base_rows.itertuples() if pd.notna(r.price)]
-                    ax.text(.5, .97, "\n".join(["price", "(€/MWh)"] + lines), fontsize=7,
-                            color="#444444", ha="center", va="top", transform=ax.transAxes,
-                            zorder=4, bbox=dict(facecolor="white", edgecolor="none", pad=1))
+                if case == BASE:
+                    write_base_prices(ax, base_rows, interconnector.short_label)
             for row in sub.itertuples():
                 x, value = positions[row.duration_hours], getattr(row, metric)
                 if metric == PRICE and (case == BASE or pd.isna(value)):
@@ -235,10 +155,7 @@ def plot_reference(table, kind, cases, durations, labels, title, share_ref, labe
         top = data[metric].max() if not data.empty else 0.
         axes[i, 0].set_ylim(0, max(1., top * 1.2))
     if PRICE in panels:   # can be negative; room for the two-line labels on both sides
-        change = data.loc[data.case.ne(BASE), PRICE].dropna()
-        low, high = min([0., *change]), max([0., *change])
-        room = .3 * max(high - low, 1.)
-        axes[-1, 0].set_ylim(low - room if low < 0 else 0, high + room)
+        axes[-1, 0].set_ylim(price_limits(data, .3))
     if fuel_campaign:
         fuel.add_share_axes(axes, share_ref, kind, label, log=False)
     else:
@@ -287,8 +204,7 @@ def main(*config_paths):
     if not refs_csv.exists() and source.exists():
         shutil.copyfile(source, refs_csv)
     refs = module.references(table, WEATHER, region, noise, refs_csv)
-    prices = collect_prices(
-        table, region, directory / f"reference_duration_{label}_{VARIANT}_{WEATHER}_prices.csv")
+    prices = collect_prices(table, region, shared / f"duration_prices_{label}.csv")
     table = add_prices(table, prices)
     table.to_csv(directory / f"reference_duration_{label}_{VARIANT}_{WEATHER}.csv", index=False)
     for kind in (fuel.KINDS if is_fuel else ["electricity"]):

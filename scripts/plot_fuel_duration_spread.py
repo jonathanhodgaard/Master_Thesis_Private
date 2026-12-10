@@ -22,6 +22,12 @@ at or below plotting.shed_noise_mw counts as 0: the same numbers as
 plot_fuel_shedding_table.py. Each weather year picks its own event windows (the fuel
 campaign's heating-stress windows in event_windows.csv).
 
+Bottom panel (linear in every figure, can go below 0): change in the average electricity price (heat
+figures: urban central heat price) in DK2
+over the OUTAGE HOURS, one dot per weather year, against no outage in the same weather year
+and hours; see duration_prices.py. The no-outage column lists the no-outage price per
+duration (lowest-highest weather year).
+
 Right-hand axes (last column) show the same values relative to one fixed number per
 variant, from its no-disruption network of the reference weather year:
   electricity   peak: % of DK2 peak total electricity demand (as plot_duration_spread.py);
@@ -42,6 +48,8 @@ Output: {output_root}/fuel/plots/duration_spread/
     fuel_duration_spread_<label>_<kind>_<variant>_<pct>pct.png    reference + -<pct> % cases
     ..._linear.png                       the same two figures with linear y-axes
     fuel_duration_spread_<label>.csv     one row per variant, weather year, case, duration, kind
+    fuel_duration_spread_<label>_price_changes.csv  prices and changes (EUR/MWh, %) per run
+    duration_prices_<label>.csv                     average prices (cache)
     fuel_duration_spread_<label>_references.csv     the 100 % values of the right-hand axes
 """
 import gc
@@ -58,6 +66,9 @@ import pypsa
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.disruption_plot_helpers import (  # noqa: E402
     BASE, YEAR_COLORS, case_label, event_cells, load_config, ordered_years,
+)
+from scripts.duration_prices import (  # noqa: E402
+    PRICE, add_prices, collect_prices, panel_label, price_limits, write_base_prices,
 )
 from scripts.outage_helpers import missing_demand, region_balance  # noqa: E402
 from scripts.plot_duration_spread import LINTHRESH, short_label  # noqa: E402
@@ -256,17 +267,18 @@ def plot_kind(t, kind, years, cases, durations, labels, title, share_ref=None, l
     offset = {y: (order.index(y) - (len(years) - 1) / 2) * 0.09 for y in years}
     xs = {h: i for i, h in enumerate(durations)}
     slots, widths = layout(cases, gaps)
-    fig, grid = plt.subplots(len(PANELS), len(slots),
-                             figsize=(col_width * sum(widths) + 2.6, 8.2), sharey="row",
-                             squeeze=False, constrained_layout=True,
+    panels = PANELS + ([PRICE] if PRICE in t else [])
+    fig, grid = plt.subplots(len(panels), len(slots),
+                             figsize=(col_width * sum(widths) + 2.6, 2.7 * len(panels) + 0.1),
+                             sharey="row", squeeze=False, constrained_layout=True,
                              gridspec_kw={"width_ratios": widths})
     for j, slot in enumerate(slots):
         if slot is None:
-            for i in range(len(PANELS)):
+            for i in range(len(panels)):
                 grid[i, j].set_visible(False)
     used = [j for j, s in enumerate(slots) if s is not None]
     axes = grid[:, used]   # the case columns only
-    ylabels = panel_labels(kind, log)
+    ylabels = {**panel_labels(kind, log), PRICE: panel_label(kind, "fuel cut")}
     t = t.assign(ens_GWh=t.ens_MWh / 1e3)
     for j, case in enumerate(cases):
         sub = t[t.case == case]
@@ -275,15 +287,20 @@ def plot_kind(t, kind, years, cases, durations, labels, title, share_ref=None, l
             pos = {durations[0]: 0}
         else:
             pos = xs
-        for i, col in enumerate(PANELS):
+        for i, col in enumerate(panels):
             ax = axes[i, j]
+            no_dots = col == PRICE and case == BASE   # the change is 0 by definition
+            if col == PRICE:
+                ax.axhline(0, color="#1a1a1a", lw=0.8, zorder=2)
+            if no_dots:
+                write_base_prices(ax, t[t.case == BASE], short_label)
             for h, g in sub.groupby("duration_hours"):
-                if len(g) > 1:   # min-max bar behind the dots
+                if len(g) > 1 and not no_dots:   # min-max bar behind the dots
                     ax.plot([pos[h], pos[h]], [g[col].min(), g[col].max()], color="#d9d9d9",
                             lw=9, solid_capstyle="butt", zorder=1)
             for year in years:
                 g = sub[sub.weather_year == year]
-                if g.empty:
+                if g.empty or no_dots:
                     continue
                 ax.scatter([pos[h] + offset[year] for h in g.duration_hours], g[col],
                            s=26, color=colors[year], zorder=3, clip_on=False,
@@ -296,7 +313,7 @@ def plot_kind(t, kind, years, cases, durations, labels, title, share_ref=None, l
             ax.set_axisbelow(True)
             for sp in ("top", "right"):
                 ax.spines[sp].set_visible(False)
-            last_row = i == len(PANELS) - 1
+            last_row = i == len(panels) - 1
             if case == BASE:
                 ax.set_xlim(-0.6, 0.6)
                 ax.set_xticks([0], ["no\nfuel cut"] if last_row else [""])
@@ -314,6 +331,8 @@ def plot_kind(t, kind, years, cases, durations, labels, title, share_ref=None, l
         top = float(t[col].max()) if len(t) else 0.0
         top = (top * 2.0 if log and col in LINTHRESH else top * 1.08) if top > 0 else 1.0
         axes[i, 0].set_ylim(0, max(top, 1.0))
+    if PRICE in t:
+        axes[-1, 0].set_ylim(price_limits(t, 0.08))
     if share_ref is not None:
         add_share_axes(axes, share_ref, kind, label, log)
     handles, names = [], []
@@ -351,6 +370,9 @@ def main(*config_paths):
     t.to_csv(csv, index=False)
     refs = references(t, years[0], region, noise,
                       fig_dir / f"fuel_duration_spread_{label}_references.csv")
+    prices = collect_prices(t, region, fig_dir / f"duration_prices_{label}.csv")
+    t = add_prices(t, prices)
+    t.to_csv(fig_dir / f"fuel_duration_spread_{label}_price_changes.csv", index=False)
     for (variant, kind), g in t.groupby(["variant", "kind"], sort=False):
         stems = list(dict.fromkeys(c for c in g.case if c != BASE))
         durations = sorted(int(h) for h in g.duration_hours.unique())
