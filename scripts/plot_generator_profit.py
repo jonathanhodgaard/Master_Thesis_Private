@@ -24,7 +24,8 @@ batteries include charger and storage. A CHP's whole capex is divided by its ele
 Short-run profit of a unit = every flow in and out valued at its own bus's price, over the
 year: electricity (AC price, or the low-voltage price for rooftop solar and home
 batteries), heat for CHPs, fuel, CO2, minus the operating cost. Batteries: electricity
-discharged minus electricity charged.
+discharged minus electricity charged. V2G: electricity sold back minus what that
+electricity cost to charge, at the cars' average charging price incl. the charging loss.
 
 Scarcity hours: where an electricity price is at or above the load-shedding price
 threshold of that network (disruption_plot_helpers.shedding_price_threshold: 1.1 x the
@@ -205,8 +206,17 @@ def economics(n, region, window, scarcity):
             out = -n.links_t.p1.loc[sn, k]
             store = n.stores[n.stores.bus == L.at[k, "bus0"]]
             capex += float((store.e_nom_opt * store.capital_cost).sum())
-            add(g, float((out * lam[L.at[k, "bus1"]]).sum()),
-                float(L.at[k, "p_nom_opt"] * L.at[k, "efficiency"]), capex)
+            profit = float((out * lam[L.at[k, "bus1"]]).sum())
+            # V2G: the cars charge mostly for driving, so only the electricity sold back
+            # is paid for, at the average price of charging (incl. the charging loss)
+            cars = L.index[(L.bus1 == L.at[k, "bus0"]) & L.bus0.isin(elec)
+                           & L.carrier.eq("BEV charger")]
+            stored = -float(n.links_t.p1.loc[sn, cars].sum().sum())
+            if stored > 0:
+                paid = sum(float((n.links_t.p0.loc[sn, c] * lam[L.at[c, "bus0"]]).sum())
+                           for c in cars)
+                profit -= paid / stored * float(n.links_t.p0.loc[sn, k].sum())
+            add(g, profit, float(L.at[k, "p_nom_opt"] * L.at[k, "efficiency"]), capex)
         else:                           # charger: pays for the electricity
             add(g, -float((n.links_t.p0.loc[sn, k] * lam[L.at[k, "bus0"]]).sum()), 0.0,
                 capex)
@@ -364,6 +374,10 @@ def main(*config_paths, variant=None, reference_year=False):
                 "1.1 × the most expensive plant in the model) are priced at the cost of the "
                 "most expensive DK2 plant running"
                 + (f" — hours replaced: {replaced}." if replaced else " (none here)."))
+        if "EV discharging (V2G)" in table.index:
+            note += ("\nV2G: income from electricity sold back to the grid, minus what that "
+                     "electricity cost to charge (the cars' average charging price, "
+                     "including charging losses).")
         title = (f"Yearly profit after annualised capex of {label}'s technologies – "
                  f"{cell['variant']}, weather {cell['year']}: {duration_label(cell['hours'])} "
                  f"event {cell['start']:%d %b %H:%M} – {cell['end']:%d %b %H:%M} "
