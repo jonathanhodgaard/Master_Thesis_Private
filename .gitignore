@@ -18,7 +18,10 @@ gurobi.log
 
 /bak
 /resources
-/results
+# Track result plots while keeping other generated results ignored.
+/results/**
+!/results/**/
+!/results/**/*.png
 /resources*
 /networks
 /benchmarks
