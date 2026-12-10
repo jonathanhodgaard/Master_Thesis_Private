@@ -49,7 +49,7 @@ network_solved.nc that exists. Run from the repository root, config files merged
 
 Output: {output_root}/{campaign}/plots/generator_profit/
     generator_profit_<label>_<variant>_<weather year>_<hours>h.png
-    generator_profit_<label>.csv     yearly profit and capex (EUR), capacity (MW), net
+    generator_profit_<label>_<variant>.csv     yearly profit and capex (EUR), capacity (MW), net
                                      profit and its change per MW, per technology, case,
                                      weather year and duration
 """
@@ -377,7 +377,7 @@ def main(*config_paths, variant=None, reference_year=False):
 
     if rows:
         out = pd.DataFrame(rows)
-        out.to_csv(fig_dir / f"generator_profit_{label}.csv", index=False, float_format="%.3f")
+        out.to_csv(fig_dir / f"generator_profit_{label}_{variant}.csv", index=False, float_format="%.3f")
         print(out.to_string(index=False))
 
 

@@ -37,9 +37,9 @@
 #   spare        plot_spare_capacity.py       ALL variants, all 3 cables out for 90 days, per year
 #   setter       plot_price_setter.py         2025, 30/90 days, per year: price-setter on DK2's
 #                                             AC and LV bus (8 cases); + no outage vs all 3 out
-#   profit       plot_generator_profit.py     2025, 30/90 days, per year: whole-year profit after capex per
+#   profit       plot_generator_profit.py     ALL variants, 30/90 days, per year: whole-year profit after capex per
 #                                             MW per technology and case (heatmap)
-#   fuelprofit   plot_generator_profit.py    fuel campaign, 2025, reference weather,
+#   fuelprofit   plot_generator_profit.py    fuel campaign, ALL variants, reference weather,
 #                                             30/90 days: whole-year profit after capex per MW
 #   fuelsetter   plot_price_setter.py        fuel campaign, 2025, reference weather,
 #                                             30/90 days: AC/LV price setters, all fuel cases;
@@ -146,8 +146,14 @@ for step in "${steps[@]}"; do
         run spare "$PY" scripts/plot_spare_capacity.py "${IC[@]}" --variant "$v"
       done ;;
     setter)       run setter "$PY" scripts/plot_price_setter.py "${IC[@]}" ;;
-    profit)       run profit "$PY" scripts/plot_generator_profit.py "${IC[@]}" ;;
-    fuelprofit)   run fuelprofit "$PY" scripts/plot_generator_profit.py "${FUEL[@]}" --variant 2025 --reference-year ;;
+    profit)
+      for v in $variants; do
+        run profit "$PY" scripts/plot_generator_profit.py "${IC[@]}" --variant "$v"
+      done ;;
+    fuelprofit)
+      for v in $variants; do
+        run fuelprofit "$PY" scripts/plot_generator_profit.py "${FUEL[@]}" --variant "$v" --reference-year
+      done ;;
     fuelsetter)   run fuelsetter "$PY" scripts/plot_price_setter.py "${FUEL[@]}" --variant 2025 --reference-year ;;
     sectorcompare) run sectorcompare "$PY" scripts/plot_sector_comparison.py "${IC[@]}" --all-weather-years ;;
     fuelsectorcompare) run fuelsectorcompare "$PY" scripts/plot_sector_comparison.py "${FUEL[@]}" --all-weather-years ;;

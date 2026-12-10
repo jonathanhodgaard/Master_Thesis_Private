@@ -59,7 +59,7 @@ def test_2025_reference_weather_all_fuel_cases(tmp_path, monkeypatch, module):
         monkeypatch.setattr(module, "plot_panels", panels)
     module.main(variant="2025", reference_year=True)
     directory = tmp_path / "fuel/plots" / ("generator_profit" if module is profit else "price_setter")
-    name = "generator_profit_DK2.csv" if module is profit else "price_setter_DK2_hourly.csv"
+    name = "generator_profit_DK2_2025.csv" if module is profit else "price_setter_DK2_hourly.csv"
     results = pd.read_csv(directory / name)
     assert set(results.variant.astype(str)) == {"2025"}
     assert set(results.weather_year) == {reference}
