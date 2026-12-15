@@ -7,6 +7,8 @@
 #     bash scripts/run_duration_plots.sh table boxes     only the named steps
 #     bash scripts/run_duration_plots.sh --dry-run       print the commands only
 # Steps (in this order):
+#   timeline     plot_disruption_timeline.py  2025, 2013-2014: fuel red / interconnectors blue;
+#                                             monthly start/end timeline (PNG/SVG/CSV), no headings or footer
 #   capacities   plot_base_capacities.py      one DK2 2x2 capacity figure per investment
 #                                             base network: electricity + three heat sectors;
 #                                             output GW + storage GWh (PNG/SVG/CSV)
@@ -90,7 +92,7 @@ WORST_CASE=${WORST_CASE:-se_de_dk1_2160h}
 COMMON=config/config.disruption_common.yaml
 IC=(config/config.disruption_common.yaml config/config.interconnector_disruption.yaml)
 FUEL=(config/config.disruption_common.yaml config/config.fuel_disruption.yaml)
-ALL_STEPS=(capacities table durtable spread refspread comparison weathercompare boxes events eventcapacity compensation spare setter profit fuelsetter fuelprofit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelrefspread fuelcomparison fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
+ALL_STEPS=(timeline capacities table durtable spread refspread comparison weathercompare boxes events eventcapacity compensation spare setter profit fuelsetter fuelprofit sector sectorcompare fuelsectorcompare fueltable fuelcomp fuelspare fuelspread fuelrefspread fuelcomparison fuelweathercompare fuelboxes fuelevents fueleventcapacity dispatch)
 
 dry_run=false
 steps=()
@@ -124,6 +126,7 @@ variants=$("$PY" -c "from scripts.disruption_plot_helpers import load_config; pr
 
 for step in "${steps[@]}"; do
   case "$step" in
+    timeline)     run timeline "$PY" scripts/plot_disruption_timeline.py "$COMMON" ;;
     capacities)   run capacities "$PY" scripts/plot_base_capacities.py "$COMMON" ;;
     table)        run table "$PY" scripts/plot_shedding_table.py "${IC[@]}" ;;
     durtable)     run durtable "$PY" scripts/plot_shedding_duration_table.py "${IC[@]}" ;;
