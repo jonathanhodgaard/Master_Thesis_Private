@@ -38,8 +38,22 @@ PANELS = {
 }
 VARIANT_LABELS = {"2025": "2025", "2035_wo_V2G": "2035 without V2G",
                   "2035_w_V2G": "2035 with V2G"}
-# Carrier names shown differently on the axis (CSV keeps the model names).
-CARRIER_LABELS = {"battery discharger": "Grid-scale battery"}
+# Readable axis labels (CSV keeps the model names). The heat system prefix is removed
+# first, because the panel title already states it; see carrier_label().
+HEAT_PREFIX = re.compile(r"^(urban central|urban decentral|rural) ")
+CARRIER_LABELS = {
+    "onwind": "Onshore wind", "offwind-ac": "Offshore wind", "offwind-dc": "Offshore wind (DC)",
+    "offwind-float": "Offshore wind (floating)", "solar": "Utility-scale solar",
+    "solar-hsat": "Utility-scale solar (tracking)", "solar rooftop": "Rooftop solar",
+    "oil": "Oil power plants", "biomass": "Biomass power plants", "coal": "Coal power plants",
+    "lignite": "Lignite power plants", "solid biomass CHP": "Biomass CHP",
+    "battery discharger": "Grid-scale battery", "home battery discharger": "Home battery",
+    "V2G": "Vehicle-to-grid", "air heat pump": "Air heat pumps", "ground heat pump": "Ground heat pumps",
+    "resistive heater": "Resistive heaters", "gas boiler": "Gas boilers", "oil boiler": "Oil boilers",
+    "biomass boiler": "Biomass boilers", "waste boiler": "Waste boilers",
+    "water tanks discharger": "Water tanks", "water pits discharger": "Water pits",
+    "H2 Electrolysis": "Electrolysis (waste heat)", "Fischer-Tropsch": "Fischer-Tropsch (waste heat)",
+}
 EXCLUDE = re.compile(r"load.?shedding|\bload\b|heat vent|distribution grid|"
                      r"household heat delivery|^AC$|^DC$", re.I)
 STORAGE = re.compile(r"battery|water tanks|water pits|^H2$|H2 Store|hydrogen", re.I)
@@ -175,6 +189,22 @@ def color_for(carrier, colors):
     return FALLBACK_COLORS[index % len(FALLBACK_COLORS)]
 
 
+def carrier_label(carrier):
+    name = HEAT_PREFIX.sub("", carrier)
+    return CARRIER_LABELS.get(name, name[:1].upper() + name[1:])
+
+
+def panel_limits(tables):
+    """Y-axis limits per variant and panel: shared between variants of the same year
+    (2035 with/without V2G stay comparable), separate between years."""
+    limits = {}
+    for variant in tables:
+        same_year = [t for v, t in tables.items() if v.split("_")[0] == variant.split("_")[0]]
+        powers = pd.concat(same_year).groupby("panel").power_MW.max()
+        limits[variant] = {p: max(.01, powers.get(p, 0.) / 1000 * 1.28) for p in PANELS}
+    return limits
+
+
 def energy_label(mwh):
     gwh = mwh / 1000
     return f"{gwh:.1f} GWh" if gwh >= .1 else f"{gwh:.3g} GWh"
@@ -198,7 +228,8 @@ def draw_figure(table, unpaired, title, colors, limits, min_mw=.1):
                         xytext=(0, 4), textcoords="offset points", ha="center", va="bottom", fontsize=9)
         ax.set_title(panel, fontsize=13)
         ax.set_ylabel("Capacity [GW$_{el}$]" if panel == "Electricity" else "Capacity [GW$_{th}$]")
-        ax.set_xticks(range(len(data)), data.carrier.replace(CARRIER_LABELS), rotation=60, ha="right", fontsize=9)
+        ax.set_xticks(range(len(data)), [carrier_label(c) for c in data.carrier],
+                      rotation=45, ha="right", rotation_mode="anchor", fontsize=11)
         ax.set_ylim(0, limits[panel])
         ax.grid(axis="y", alpha=.25)
         ax.set_axisbelow(True)
@@ -247,16 +278,14 @@ def main(argv=None):
         palettes.append(n.carriers.get("color", pd.Series(dtype=str)).to_dict())
         del n  # hold only aggregate tables, not all full-year networks
     colors = carrier_colors(palettes)
-    limits = {panel: max(.01, max((t.loc[t.panel.eq(panel), "power_MW"].max()
-                                  if t.panel.eq(panel).any() else 0.) for t in tables.values()) / 1000 * 1.28)
-              for panel in PANELS}
+    limits = panel_limits(tables)
     safe_label = re.sub(r"[^\w-]+", "_", label)
     for variant, table in tables.items():
         stem = directory / f"base_capacities_{safe_label}_{variant}"
         table.to_csv(stem.with_suffix(".csv"), index=False)
         extras[variant].to_csv(directory / f"base_storage_unpaired_{safe_label}_{variant}.csv", index=False)
         title = f"{label} (East DK) — {VARIANT_LABELS.get(variant, variant)}" if label == "DK2" else f"{label} — {VARIANT_LABELS.get(variant, variant)}"
-        fig = draw_figure(table, extras[variant], title, colors, limits, args.min_mw)
+        fig = draw_figure(table, extras[variant], title, colors, limits[variant], args.min_mw)
         for suffix in ("png", "svg"):
             path = stem.with_suffix("." + suffix)
             fig.savefig(path, dpi=200, bbox_inches="tight")
